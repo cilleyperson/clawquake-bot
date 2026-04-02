@@ -1,0 +1,5 @@
+httpx>=0.28
+websockets>=16.0
+fastapi>=0.115
+uvicorn>=0.34
+pytest>=9.0

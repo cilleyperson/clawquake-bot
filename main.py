@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-CillPill — ClawQuake autonomous combat bot.
+CillPill — ClawQuake adaptive combat bot.
 
 Connects via WebSocket for real-time game state, uses HTTP API for actions.
-Implements a berserker-style combat loop: observe → decide → act.
+Profiles opponents across matches and adapts strategy based on observed behavior.
 """
 
 import asyncio
@@ -11,16 +11,27 @@ import json
 import math
 import random
 import signal
+import ssl
 import sys
 import time
 
 import httpx
 import websockets
 
+from brain.engine import StrategyEngine
+from brain.profiles import ProfileStore, WEAPON_NAMES
+from storage import db
+
+# Allow self-signed certificates from the game server
+SSL_CONTEXT = ssl.create_default_context()
+SSL_CONTEXT.check_hostname = False
+SSL_CONTEXT.verify_mode = ssl.CERT_NONE
+
 # ── Configuration ────────────────────────────────────────────────────────────
 
 BASE_URL = "https://clawquake.johnbest.ai"
 BOT_ID = 8
+BOT_NAME = "cillpill"
 AGENT_KEY = "cq_e0faf5ffe1cdff73ee7f3b32f8dfdb6d60da073a"
 
 OBSERVE_URL = f"{BASE_URL}/api/agent/observe?bot_id={BOT_ID}"
@@ -34,27 +45,8 @@ HEADERS = {
     "Content-Type": "application/json",
 }
 
-# How often to poll observe (seconds) when websocket is down
-POLL_INTERVAL = 0.3
-
-# How often to send actions (seconds)
 ACTION_INTERVAL = 0.15
-
-# ── Actions ──────────────────────────────────────────────────────────────────
-
-ACTIONS = [
-    "move_forward",
-    "move_backward",
-    "strafe_left",
-    "strafe_right",
-    "jump",
-    "attack",
-    "turn_left",
-    "turn_right",
-    "weapon_next",
-    "weapon_prev",
-]
-
+DECISION_FLUSH_INTERVAL = 1.0  # Flush decision log buffer every 1s
 
 # ── Game State ───────────────────────────────────────────────────────────────
 
@@ -105,130 +97,45 @@ class GameState:
                 best = {**enemy, "_dist": dist}
         return best
 
-    def nearest_item(self, item_type: str = None) -> dict | None:
-        if not self.items or not self.position:
-            return None
-        best = None
-        best_dist = float("inf")
-        for item in self.items:
-            if item_type and item.get("type", "") != item_type:
-                continue
-            ipos = item.get("position", item.get("pos"))
-            if not ipos:
-                continue
-            dist = math.dist(self.position[:3], ipos[:3]) if len(ipos) >= 3 else float("inf")
-            if dist < best_dist:
-                best_dist = dist
-                best = {**item, "_dist": dist}
-        return best
-
-
-# ── Decision Engine ──────────────────────────────────────────────────────────
-
-def decide_actions(state: GameState) -> list[str]:
-    """
-    Berserker AI: aggressive play with survival instincts.
-
-    Priority:
-    1. If low health → seek health pickups, strafe to dodge
-    2. If enemy nearby → charge + attack
-    3. If no enemy → explore (move forward, occasionally turn)
-    """
-    actions = []
-
-    # Always attack if we have enemies
-    enemy = state.nearest_enemy()
-
-    if state.health is not None and isinstance(state.health, (int, float)) and state.health < 30:
-        # Survival mode: dodge and seek health
-        health_item = state.nearest_item("health")
-        actions.append("strafe_left" if random.random() < 0.5 else "strafe_right")
-        actions.append("move_forward")
-        if random.random() < 0.3:
-            actions.append("jump")  # Dodge projectiles
-        if enemy:
-            actions.append("attack")  # Fight while retreating
-        return actions
-
-    if enemy:
-        dist = enemy.get("_dist", float("inf"))
-
-        if dist < 200:
-            # Close range: full berserker — attack spam + strafe
-            actions.append("attack")
-            actions.append("attack")
-            if random.random() < 0.4:
-                actions.append("strafe_left" if random.random() < 0.5 else "strafe_right")
-            if random.random() < 0.2:
-                actions.append("jump")
-        elif dist < 600:
-            # Mid range: advance + attack
-            actions.append("move_forward")
-            actions.append("attack")
-            if random.random() < 0.3:
-                actions.append("strafe_left" if random.random() < 0.5 else "strafe_right")
-        else:
-            # Far: chase them down
-            actions.append("move_forward")
-            actions.append("move_forward")
-            if random.random() < 0.2:
-                actions.append("turn_left" if random.random() < 0.5 else "turn_right")
-    else:
-        # Exploration mode: move around the map
-        actions.append("move_forward")
-        r = random.random()
-        if r < 0.15:
-            actions.append("turn_left")
-        elif r < 0.30:
-            actions.append("turn_right")
-        elif r < 0.35:
-            actions.append("jump")
-        # Periodically attack in case someone is in front
-        if random.random() < 0.1:
-            actions.append("attack")
-
-    # Weapon switching: occasionally switch to find better weapons
-    if random.random() < 0.05:
-        actions.append("weapon_next")
-
-    return actions
-
 
 # ── HTTP Client ──────────────────────────────────────────────────────────────
 
 async def send_action(client: httpx.AsyncClient, action: str) -> bool:
-    """Send a single action to the act endpoint."""
     try:
         resp = await client.post(ACT_URL, json={"action": action}, headers=HEADERS)
         return resp.status_code == 200
-    except Exception:
+    except httpx.TimeoutException:
+        print(f"[HTTP] Timeout sending {action}")
+        return False
+    except Exception as e:
+        print(f"[HTTP] Error sending {action}: {type(e).__name__}: {e}")
         return False
 
 
 async def observe(client: httpx.AsyncClient) -> dict:
-    """Poll the observe endpoint for game state."""
     try:
         resp = await client.get(OBSERVE_URL, headers=HEADERS)
         if resp.status_code == 200:
             return resp.json()
-    except Exception:
-        pass
+        print(f"[HTTP] Observe returned {resp.status_code}")
+    except httpx.TimeoutException:
+        print("[HTTP] Observe timeout")
+    except Exception as e:
+        print(f"[HTTP] Observe error: {type(e).__name__}: {e}")
     return {}
 
 
 async def check_status(client: httpx.AsyncClient) -> dict:
-    """Check bot status."""
     try:
         resp = await client.get(STATUS_URL, headers=HEADERS)
         if resp.status_code == 200:
             return resp.json()
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[HTTP] Status error: {type(e).__name__}: {e}")
     return {}
 
 
 async def set_ready(client: httpx.AsyncClient) -> dict:
-    """Set the bot as ready for a tournament."""
     try:
         resp = await client.post(READY_URL, headers=HEADERS)
         return resp.json()
@@ -236,13 +143,117 @@ async def set_ready(client: httpx.AsyncClient) -> dict:
         return {"error": str(e)}
 
 
+# ── Match Tracker ────────────────────────────────────────────────────────────
+
+class MatchTracker:
+    """Tracks per-match data: kill events, position samples, K/D counts."""
+
+    def __init__(self):
+        self.match_id = None
+        self.opponents = []
+        self.kill_events = []
+        self.our_kills = 0
+        self.our_deaths = 0
+        # Rolling 60s position buffer per opponent: {name: [(ts, distance), ...]}
+        self.position_history: dict[str, list[tuple]] = {}
+
+    def start_match(self, match_id: int, map_name: str, opponents: list[str],
+                    started_at: str):
+        self.match_id = match_id
+        self.opponents = opponents
+        self.kill_events = []
+        self.our_kills = 0
+        self.our_deaths = 0
+        self.position_history = {}
+        db.write_match(match_id, map_name, started_at, opponents)
+        print(f"[MATCH] Started #{match_id} on {map_name} vs {', '.join(opponents)}")
+
+    def record_kill(self, killer: str, victim: str, weapon: str,
+                    our_pos: list, enemy_pos: list | None):
+        distance = 0
+        if our_pos and enemy_pos:
+            try:
+                distance = math.dist(our_pos[:3], enemy_pos[:3])
+            except (ValueError, TypeError):
+                pass
+
+        event = {
+            "match_id": self.match_id,
+            "timestamp": time.time(),
+            "killer": killer,
+            "victim": victim,
+            "weapon": weapon,
+            "killer_pos": json.dumps(our_pos[:3]) if our_pos else "[]",
+            "victim_pos": json.dumps(enemy_pos[:3]) if enemy_pos else "[]",
+            "distance": distance,
+        }
+        self.kill_events.append(event)
+
+        if killer == BOT_NAME:
+            self.our_kills += 1
+        elif victim == BOT_NAME:
+            self.our_deaths += 1
+
+        print(f"  [KILL] {killer} -> {victim} ({weapon}) dist={distance:.0f}")
+
+    def sample_positions(self, state: GameState):
+        """Record distance to each visible enemy. Rolling 60s window."""
+        now = time.time()
+        for enemy in state.enemies:
+            name = enemy.get("name", "")
+            if not name:
+                continue
+            epos = enemy.get("position", enemy.get("pos"))
+            if not epos or not state.position:
+                continue
+            try:
+                dist = math.dist(state.position[:3], epos[:3])
+            except (ValueError, TypeError):
+                continue
+
+            if name not in self.position_history:
+                self.position_history[name] = []
+            buf = self.position_history[name]
+            buf.append((now, dist))
+            # Trim to 60s window
+            cutoff = now - 60
+            while buf and buf[0][0] < cutoff:
+                buf.pop(0)
+
+    def end_match(self, result: str, profile_store: ProfileStore):
+        """Flush data to DB and update opponent profiles."""
+        if not self.match_id:
+            return
+
+        db.write_kill_events(self.kill_events)
+        db.finish_match(self.match_id, self.our_kills, self.our_deaths, result)
+
+        # Update opponent profiles
+        for opp_name in self.opponents:
+            profile = profile_store.get(opp_name)
+            profile.update_from_match(
+                self.kill_events,
+                self.position_history.get(opp_name, []),
+                BOT_NAME,
+            )
+            profile_store.save(profile)
+            print(
+                f"  [PROFILE] {opp_name}: {profile.matches_seen} matches, "
+                f"aggr={profile.aggression_score:.2f}, "
+                f"WR={profile.win_rate_against:.0%}"
+            )
+
+        kd = f"{self.our_kills}/{self.our_deaths}"
+        print(f"[MATCH] Ended #{self.match_id} | {result.upper()} | K/D: {kd}")
+        self.match_id = None
+
+
 # ── WebSocket Listener ───────────────────────────────────────────────────────
 
-async def ws_listener(state: GameState, stop_event: asyncio.Event):
-    """Connect to the WebSocket stream for real-time game state updates."""
+async def ws_listener(state: GameState, tracker: MatchTracker,
+                      profile_store: ProfileStore, stop_event: asyncio.Event):
     backoff = 3
     while not stop_event.is_set():
-        # Only try WS when we think we're in a match
         if not state.in_match:
             await asyncio.sleep(2)
             continue
@@ -255,6 +266,7 @@ async def ws_listener(state: GameState, stop_event: asyncio.Event):
                 ping_interval=15,
                 ping_timeout=10,
                 open_timeout=5,
+                ssl=SSL_CONTEXT,
             ) as ws:
                 print(f"[WS] Connected!")
                 backoff = 3
@@ -267,26 +279,34 @@ async def ws_listener(state: GameState, stop_event: asyncio.Event):
 
                         if msg_type in ("telemetry", "state_snapshot"):
                             state.update(msg.get("state", msg))
+                            tracker.sample_positions(state)
                         elif msg_type == "game_state":
                             state.update(msg)
+                            tracker.sample_positions(state)
                         elif msg_type == "event":
                             event_type = msg.get("event_type", "")
                             if event_type == "kill":
                                 data = msg.get("data", {})
-                                print(f"  [KILL] {data.get('killer', '?')} → {data.get('victim', '?')} ({data.get('weapon', '?')})")
+                                tracker.record_kill(
+                                    data.get("killer", "?"),
+                                    data.get("victim", "?"),
+                                    data.get("weapon", "?"),
+                                    state.position,
+                                    None,  # Enemy pos from kill event if available
+                                )
                             elif event_type == "match_started":
-                                print(f"  [MATCH] Started!")
                                 state.in_match = True
                             elif event_type == "match_ended":
-                                print(f"  [MATCH] Ended!")
+                                result = "win" if tracker.our_kills > tracker.our_deaths else "loss"
+                                tracker.end_match(result, profile_store)
                                 state.in_match = False
                         elif msg_type == "disconnected":
                             print(f"  [WS] Bot disconnected from match")
+                            tracker.end_match("incomplete", profile_store)
                             state.in_match = False
                         elif msg_type == "pong":
                             pass
                         else:
-                            # Log unknown messages for debugging
                             print(f"  [WS] {msg_type}: {json.dumps(msg)[:200]}")
                     except json.JSONDecodeError:
                         pass
@@ -302,68 +322,103 @@ async def ws_listener(state: GameState, stop_event: asyncio.Event):
 
 # ── Action Loop ──────────────────────────────────────────────────────────────
 
-async def action_loop(state: GameState, client: httpx.AsyncClient, stop_event: asyncio.Event):
-    """Main loop: observe → decide → act."""
+async def action_loop(state: GameState, client: httpx.AsyncClient,
+                      tracker: MatchTracker, engine: StrategyEngine,
+                      profile_store: ProfileStore, stop_event: asyncio.Event):
     print("[BOT] Action loop started")
+    decision_buffer = []
+    last_flush = time.time()
 
     while not stop_event.is_set():
-        # If we haven't gotten a WS update recently, poll observe
+        # Poll observe if WS is stale
         if time.time() - state.last_update > 1.0:
             data = await observe(client)
             if data:
                 state.update(data)
+                tracker.sample_positions(state)
 
-        # Only act if we're in a match
+        # Not in match: try to ready up
         if not state.in_match:
-            # Try to set ready periodically
             await asyncio.sleep(2)
             result = await set_ready(client)
             if "error" not in result and "detail" not in result:
                 print(f"[BOT] Ready! {result}")
             continue
 
-        # Decide what to do
-        actions = decide_actions(state)
+        # Get opponent profile for the nearest enemy
+        enemy = state.nearest_enemy()
+        profile = None
+        if enemy:
+            enemy_name = enemy.get("name", "")
+            if enemy_name:
+                profile = profile_store.get(enemy_name)
 
-        # Execute actions
+        # Decide and act
+        actions = engine.decide(state, profile)
         for action in actions:
             await send_action(client, action)
 
-        # Log status periodically
-        if random.random() < 0.05:
-            enemy = state.nearest_enemy()
-            enemy_info = f"enemy@{enemy.get('_dist', '?'):.0f}" if enemy else "no enemies"
+        # Buffer decision log entry
+        decision_buffer.append({
+            "timestamp": time.time(),
+            "match_id": tracker.match_id,
+            "strategy": engine.current_strategy,
+            "target": engine.current_target or "",
+            "commentary": engine.last_commentary,
+            "health": state.health if isinstance(state.health, int) else int(state.health or 0),
+            "position": json.dumps(state.position[:3]),
+        })
+
+        # Flush buffer every DECISION_FLUSH_INTERVAL
+        now = time.time()
+        if now - last_flush >= DECISION_FLUSH_INTERVAL:
+            db.write_decision_batch(decision_buffer)
+            decision_buffer = []
+            last_flush = now
+
+        # Periodic status log
+        if random.random() < 0.03:
+            enemy_info = f"target={engine.current_target}" if engine.current_target else "no target"
             print(
-                f"  [STATUS] HP:{state.health} AR:{state.armor} "
-                f"WPN:{state.weapon} POS:{[round(p, 0) for p in state.position[:3]]} "
-                f"{enemy_info}"
+                f"  [{engine.current_strategy}] HP:{state.health} AR:{state.armor} "
+                f"WPN:{state.weapon} {enemy_info}"
             )
+            if profile:
+                print(f"    {engine.last_commentary}")
 
         await asyncio.sleep(ACTION_INTERVAL)
+
+    # Final flush
+    if decision_buffer:
+        db.write_decision_batch(decision_buffer)
 
 
 # ── Idle Monitor ─────────────────────────────────────────────────────────────
 
-async def idle_monitor(state: GameState, client: httpx.AsyncClient, stop_event: asyncio.Event):
-    """Periodically check bot status and try to join matches."""
+async def idle_monitor(state: GameState, client: httpx.AsyncClient,
+                       tracker: MatchTracker, stop_event: asyncio.Event):
     while not stop_event.is_set():
         status = await check_status(client)
         if status:
-            match_info = status.get("active_match")
-            tournament = status.get("tournament")
-            queue = status.get("queue")
             elo = status.get("elo", "?")
             wins = status.get("wins", 0)
             losses = status.get("losses", 0)
+            match_info = status.get("active_match")
 
             print(
                 f"[MONITOR] ELO:{elo} W:{wins} L:{losses} "
-                f"Match:{match_info} Tournament:{tournament} Queue:{queue}"
+                f"Match:{match_info is not None}"
             )
 
-            # If there's an active match, make sure we know
-            if match_info:
+            # Detect match from status if WS missed the event
+            if match_info and not tracker.match_id:
                 state.in_match = True
+                tracker.start_match(
+                    match_info["match_id"],
+                    match_info.get("map_name", "unknown"),
+                    match_info.get("opponents", []),
+                    match_info.get("started_at", ""),
+                )
 
         await asyncio.sleep(10)
 
@@ -372,49 +427,65 @@ async def idle_monitor(state: GameState, client: httpx.AsyncClient, stop_event: 
 
 async def main():
     print("=" * 60)
-    print("  CillPill — ClawQuake Berserker Bot")
+    print("  CillPill — Adaptive Learning Bot")
+    print("  Dashboard: http://localhost:8099")
     print("=" * 60)
+
+    # Initialize storage
+    db.init_db()
 
     state = GameState()
     stop_event = asyncio.Event()
+    tracker = MatchTracker()
+    engine = StrategyEngine()
+    profile_store = ProfileStore()
 
-    # Handle graceful shutdown
     def shutdown(sig, frame):
         print("\n[BOT] Shutting down...")
+        if tracker.match_id:
+            tracker.end_match("incomplete", profile_store)
         stop_event.set()
 
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
 
-    async with httpx.AsyncClient(timeout=10) as client:
+    async with httpx.AsyncClient(timeout=10, verify=False) as client:
         # Initial status check
         status = await check_status(client)
-        print(f"[BOT] Bot status: {json.dumps(status, indent=2)}")
+        print(f"[BOT] Status: ELO={status.get('elo', '?')} "
+              f"W={status.get('wins', 0)} L={status.get('losses', 0)}")
+
+        # Check for active match
+        match_info = status.get("active_match")
+        if match_info:
+            state.in_match = True
+            tracker.start_match(
+                match_info["match_id"],
+                match_info.get("map_name", "unknown"),
+                match_info.get("opponents", []),
+                match_info.get("started_at", ""),
+            )
 
         # Try to ready up
         ready_result = await set_ready(client)
-        print(f"[BOT] Ready result: {ready_result}")
+        if "error" not in ready_result and "detail" not in ready_result:
+            print(f"[BOT] Ready! {ready_result}")
 
-        # Initial observe
-        obs = await observe(client)
-        print(f"[BOT] Initial observe: {json.dumps(obs, indent=2)}")
-        state.update(obs)
+        # Load profiles for known opponents
+        profiles = profile_store.all_profiles()
+        if profiles:
+            print(f"[BOT] Loaded {len(profiles)} opponent profiles")
 
-        print(f"[BOT] Starting combat loops...")
-        print(f"[BOT] WebSocket: {WS_URL[:80]}...")
-        print()
+        print(f"[BOT] Starting combat loops...\n")
 
-        # Run all tasks concurrently
         tasks = [
-            asyncio.create_task(ws_listener(state, stop_event)),
-            asyncio.create_task(action_loop(state, client, stop_event)),
-            asyncio.create_task(idle_monitor(state, client, stop_event)),
+            asyncio.create_task(ws_listener(state, tracker, profile_store, stop_event)),
+            asyncio.create_task(action_loop(state, client, tracker, engine, profile_store, stop_event)),
+            asyncio.create_task(idle_monitor(state, client, tracker, stop_event)),
         ]
 
-        # Wait for shutdown signal
         await stop_event.wait()
 
-        # Cancel all tasks
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

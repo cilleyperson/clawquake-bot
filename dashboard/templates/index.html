@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CillPill Dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>
+  :root { --bg: #0d1117; --card: #161b22; --border: #30363d; --text: #e6edf3;
+          --dim: #8b949e; --green: #3fb950; --red: #f85149; --blue: #58a6ff; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: var(--bg); color: var(--text); font-family: -apple-system, 'Segoe UI', monospace; padding: 24px; }
+  h1 { font-size: 1.5rem; margin-bottom: 8px; }
+  h2 { font-size: 1.1rem; color: var(--dim); margin: 24px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+  h3 { font-size: 1rem; margin-bottom: 8px; }
+  .header { display: flex; align-items: baseline; gap: 16px; margin-bottom: 24px; }
+  .header .subtitle { color: var(--dim); font-size: 0.9rem; }
+
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; margin-bottom: 24px; }
+  .stat-box { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px; text-align: center; }
+  .stat-box .value { font-size: 1.8rem; font-weight: 700; }
+  .stat-box .label { font-size: 0.75rem; color: var(--dim); text-transform: uppercase; letter-spacing: 0.05em; }
+
+  .chart-container { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 24px; max-height: 300px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+  th, td { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--border); }
+  th { color: var(--dim); font-weight: 600; text-transform: uppercase; font-size: 0.7rem; letter-spacing: 0.05em; }
+  tr.win td:last-child { color: var(--green); }
+  tr.loss td:last-child { color: var(--red); }
+
+  .opponents { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
+  .card h3 { color: var(--blue); }
+  .card .stat { font-size: 0.8rem; color: var(--dim); margin: 4px 0; }
+
+  .live-feed { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px;
+               max-height: 250px; overflow-y: auto; font-family: monospace; font-size: 0.8rem; }
+  .live-entry { padding: 4px 0; border-bottom: 1px solid var(--border); color: var(--dim); }
+  .live-entry .strategy { color: var(--green); font-weight: 700; }
+</style>
+</head>
+<body>
+<div class="header">
+  <h1>CillPill</h1>
+  <span class="subtitle">Adaptive Learning Dashboard</span>
+</div>
+
+<div class="stats">
+  <div class="stat-box"><div class="value">{{TOTAL_MATCHES}}</div><div class="label">Matches</div></div>
+  <div class="stat-box"><div class="value">{{WINS}}/{{LOSSES}}</div><div class="label">W/L</div></div>
+  <div class="stat-box"><div class="value">{{KD_RATIO}}</div><div class="label">K/D Ratio</div></div>
+  <div class="stat-box"><div class="value">{{TOTAL_KILLS}}</div><div class="label">Total Kills</div></div>
+  <div class="stat-box"><div class="value">{{NUM_OPPONENTS}}</div><div class="label">Opponents Profiled</div></div>
+</div>
+
+<h2>Learning Curve</h2>
+<div class="chart-container">
+  <canvas id="kdChart"></canvas>
+</div>
+
+<h2>Live Decisions</h2>
+<div class="live-feed" id="liveFeed">
+  <div class="live-entry" style="color: var(--dim)">Connecting to live stream...</div>
+</div>
+
+<h2>Opponent Dossiers</h2>
+<div class="opponents">
+  {{OPPONENT_CARDS}}
+</div>
+
+<h2>Match History</h2>
+<table>
+  <thead><tr><th>Match</th><th>Map</th><th>Opponents</th><th>K/D</th><th>Result</th></tr></thead>
+  <tbody>{{MATCH_ROWS}}</tbody>
+</table>
+
+<script>
+const ctx = document.getElementById('kdChart').getContext('2d');
+new Chart(ctx, {
+  type: 'line',
+  data: {
+    labels: {{KD_LABELS}},
+    datasets: [{
+      label: 'Cumulative K/D',
+      data: {{KD_VALUES}},
+      borderColor: '#58a6ff',
+      backgroundColor: 'rgba(88,166,255,0.1)',
+      fill: true,
+      tension: 0.3,
+    }]
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: { legend: { display: false } },
+    scales: {
+      x: { grid: { color: '#30363d' }, ticks: { color: '#8b949e' } },
+      y: { grid: { color: '#30363d' }, ticks: { color: '#8b949e' },
+           title: { display: true, text: 'K/D Ratio', color: '#8b949e' } }
+    }
+  }
+});
+
+// SSE live feed
+const feed = document.getElementById('liveFeed');
+const es = new EventSource('/live');
+es.onmessage = function(e) {
+  const d = JSON.parse(e.data);
+  const entry = document.createElement('div');
+  entry.className = 'live-entry';
+  entry.innerHTML = `<span class="strategy">${d.strategy}</span> ${d.commentary}`;
+  feed.prepend(entry);
+  while (feed.children.length > 50) feed.removeChild(feed.lastChild);
+};
+es.onerror = function() {
+  const entry = document.createElement('div');
+  entry.className = 'live-entry';
+  entry.textContent = 'Stream disconnected. Retrying...';
+  feed.prepend(entry);
+};
+</script>
+</body>
+</html>
