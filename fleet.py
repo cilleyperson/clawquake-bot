@@ -70,11 +70,11 @@ class FleetCommander:
 
     async def run(self, stop_event: asyncio.Event,
                   game_state_cls, match_tracker_cls,
-                  ws_listener_fn, action_loop_fn, idle_monitor_fn):
+                  action_loop_fn, idle_monitor_fn):
         """Create clients, build BotInstances, run all bot tasks.
 
         Takes function/class references to avoid circular imports between
-        fleet.py and main.py.
+        fleet.py and main.py. Uses HTTP polling only (no WebSocket stream).
         """
         clients = []
         try:
@@ -93,13 +93,9 @@ class FleetCommander:
             # Staggered ready: ready up each bot with a delay
             await self._staggered_ready()
 
-            # Spawn all bot coroutines
+            # Spawn bot coroutines: action loop + idle monitor per bot
             tasks = []
             for bot in self.bots.values():
-                tasks.append(asyncio.create_task(
-                    ws_listener_fn(bot, stop_event),
-                    name=f"ws-{bot.cfg.name}",
-                ))
                 tasks.append(asyncio.create_task(
                     action_loop_fn(bot, stop_event),
                     name=f"action-{bot.cfg.name}",

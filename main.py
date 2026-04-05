@@ -15,21 +15,14 @@ import json
 import math
 import random
 import signal
-import ssl
 import time
 
 import httpx
-import websockets
 
 from config import load_config, STRATEGY_COLORS
 from brain.profiles import ProfileStore
 from fleet import BotInstance, FleetCommander
 from storage import db
-
-# Allow self-signed certificates from the game server
-SSL_CONTEXT = ssl.create_default_context()
-SSL_CONTEXT.check_hostname = False
-SSL_CONTEXT.verify_mode = ssl.CERT_NONE
 
 ACTION_INTERVAL = 0.15
 DECISION_FLUSH_INTERVAL = 1.0
@@ -59,12 +52,16 @@ class GameState:
         pos = data.get("my_position", data.get("position", self.position))
         if pos:
             self.position = pos
-        self.enemies = data.get("enemies", data.get("players", []))
+        # visible_enemies is the primary field from the observe API
+        self.enemies = (data.get("visible_enemies")
+                        or data.get("enemies")
+                        or data.get("players")
+                        or [])
         self.items = data.get("items", data.get("pickups", []))
         self.last_update = time.time()
 
-        status = data.get("status", "")
-        self.in_match = status not in ("waiting_for_connection", "waiting", "")
+        # Match state is managed by idle_monitor (status API polling).
+        # Do NOT derive in_match from observe data (it has no status field).
 
     def is_alive(self) -> bool:
         return isinstance(self.health, (int, float)) and self.health > 0
@@ -243,103 +240,6 @@ class MatchTracker:
         self.match_id = None
 
 
-# ── WebSocket Listener ───────────────────────────────────────────────────
-
-async def ws_listener(bot: BotInstance, stop_event: asyncio.Event):
-    state = bot.state
-    tracker = bot.tracker
-    profile_store = bot.profile_store
-    cfg = bot.cfg
-    backoff = 3
-
-    while not stop_event.is_set():
-        if not state.in_match:
-            await asyncio.sleep(2)
-            continue
-
-        try:
-            print(f"[{cfg.name}] WS connecting...")
-            async with websockets.connect(
-                cfg.ws_url,
-                additional_headers={"X-Agent-Key": cfg.agent_key},
-                ping_interval=15,
-                ping_timeout=10,
-                open_timeout=5,
-                ssl=SSL_CONTEXT,
-            ) as ws:
-                print(f"[{cfg.name}] WS connected!")
-                backoff = 3
-                async for raw_msg in ws:
-                    if stop_event.is_set():
-                        break
-                    try:
-                        msg = json.loads(raw_msg)
-                        msg_type = msg.get("type", "")
-
-                        if msg_type in ("telemetry", "state_snapshot"):
-                            state.update(msg.get("state", msg))
-                            tracker.sample_positions(state)
-                        elif msg_type == "game_state":
-                            state.update(msg)
-                            tracker.sample_positions(state)
-                        elif msg_type == "event":
-                            event_type = msg.get("event_type", "")
-                            if event_type == "kill":
-                                data = msg.get("data", {})
-                                tracker.record_kill(
-                                    data.get("killer", "?"),
-                                    data.get("victim", "?"),
-                                    data.get("weapon", "?"),
-                                    state.position,
-                                    None,
-                                )
-                            elif event_type == "match_started":
-                                state.in_match = True
-                            elif event_type == "match_ended":
-                                if tracker.our_kills > tracker.our_deaths:
-                                    result = "win"
-                                elif tracker.our_kills < tracker.our_deaths:
-                                    result = "loss"
-                                else:
-                                    result = "draw"
-                                tracker.end_match(result, profile_store)
-                                state.in_match = False
-                                break
-                        elif msg_type == "disconnected":
-                            print(f"  [{cfg.name}] Disconnected from match")
-                            tracker.end_match("incomplete", profile_store)
-                            state.in_match = False
-                            break
-                        elif msg_type == "pong":
-                            pass
-                        else:
-                            pass  # Ignore unknown message types
-                    except json.JSONDecodeError:
-                        print(f"  [{cfg.name}] Malformed WS message: "
-                              f"{str(raw_msg)[:200]}")
-        except websockets.exceptions.ConnectionClosed as e:
-            print(f"[{cfg.name}] WS closed: {e}")
-            # Connection closed likely means match ended
-            if tracker.match_id:
-                if tracker.our_kills > tracker.our_deaths:
-                    result = "win"
-                elif tracker.our_kills < tracker.our_deaths:
-                    result = "loss"
-                else:
-                    result = "draw"
-                tracker.end_match(result, profile_store)
-                state.in_match = False
-                print(f"[{cfg.name}] Match ended via WS close ({result})")
-            backoff = 3  # Reset backoff after a full match
-            continue  # Skip the backoff sleep, check for new match immediately
-        except Exception as e:
-            print(f"[{cfg.name}] WS error: {e}. Retrying in {backoff}s...")
-
-        if not stop_event.is_set():
-            await asyncio.sleep(backoff)
-            backoff = min(backoff * 1.5, 15)
-
-
 # ── Action Loop ──────────────────────────────────────────────────────────
 
 async def action_loop(bot: BotInstance, stop_event: asyncio.Event):
@@ -354,11 +254,11 @@ async def action_loop(bot: BotInstance, stop_event: asyncio.Event):
     last_flush = time.time()
 
     while not stop_event.is_set():
-        # Poll observe if WS is stale
-        if time.time() - state.last_update > 1.0:
-            data = await observe(bot)
-            if data:
-                state.update(data)
+        # Always poll observe for game state (no WS available)
+        data = await observe(bot)
+        if data:
+            state.update(data)
+            if state.in_match:
                 tracker.sample_positions(state)
 
         # Not in match: try to ready up
@@ -428,6 +328,8 @@ async def idle_monitor(bot: BotInstance, stop_event: asyncio.Event):
     tracker = bot.tracker
     profile_store = bot.profile_store
     cfg = bot.cfg
+    prev_wins = None
+    prev_losses = None
 
     while not stop_event.is_set():
         status = await check_status(bot)
@@ -439,10 +341,10 @@ async def idle_monitor(bot: BotInstance, stop_event: asyncio.Event):
 
             print(
                 f"[{cfg.name}] ELO:{elo} W:{wins} L:{losses} "
-                f"Match:{match_info is not None}"
+                f"Match:{match_info is not None} InMatch:{state.in_match}"
             )
 
-            # Detect match from status if WS missed the event
+            # Detect match start from status API
             if match_info and not tracker.match_id:
                 state.in_match = True
                 tracker.start_match(
@@ -454,17 +356,21 @@ async def idle_monitor(bot: BotInstance, stop_event: asyncio.Event):
 
             # Detect match end: status shows no active match but tracker has one
             if not match_info and tracker.match_id:
-                if tracker.our_kills > tracker.our_deaths:
+                # Determine result from server win/loss count changes
+                if prev_wins is not None and wins > prev_wins:
                     result = "win"
-                elif tracker.our_kills < tracker.our_deaths:
+                elif prev_losses is not None and losses > prev_losses:
                     result = "loss"
                 else:
                     result = "draw"
                 tracker.end_match(result, profile_store)
                 state.in_match = False
-                print(f"[{cfg.name}] Match ended (detected by monitor: {result})")
+                print(f"[{cfg.name}] Match ended (monitor: {result})")
 
-        await asyncio.sleep(10)
+            prev_wins = wins
+            prev_losses = losses
+
+        await asyncio.sleep(5)  # Poll every 5s for faster match detection
 
 
 # ── Main ─────────────────────────────────────────────────────────────────
@@ -524,7 +430,6 @@ async def main():
         stop_event,
         game_state_cls=GameState,
         match_tracker_cls=MatchTracker,
-        ws_listener_fn=ws_listener,
         action_loop_fn=action_loop,
         idle_monitor_fn=idle_monitor,
     )

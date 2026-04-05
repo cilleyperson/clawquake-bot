@@ -244,6 +244,7 @@
 <script>
 const STRATEGY_COLORS = {{STRATEGY_COLORS}};
 const FLEET_STATUS = {{FLEET_STATUS}};
+const CONFIGURED_BOTS = {{CONFIGURED_BOTS}};
 
 // ── Comparative K/D Chart ──
 const ctx = document.getElementById('kdChart').getContext('2d');
@@ -273,12 +274,15 @@ if (datasets.length > 0 && labels.length > 0) {
 // ── Bot Lanes (from fleet status + SSE) ──
 const lanesContainer = document.getElementById('botLanes');
 
-if (FLEET_STATUS && FLEET_STATUS.length > 0) {
-  FLEET_STATUS.forEach(bot => {
+// Use CONFIGURED_BOTS (always has all bots) instead of FLEET_STATUS (only bots with finished matches)
+const botsToShow = CONFIGURED_BOTS && CONFIGURED_BOTS.length > 0 ? CONFIGURED_BOTS : FLEET_STATUS;
+
+if (botsToShow && botsToShow.length > 0) {
+  botsToShow.forEach(bot => {
     const tk = bot.total_kills || 0;
     const td = bot.total_deaths || 0;
     const wr = bot.match_count > 0 ? (bot.wins / bot.match_count * 100).toFixed(0) : '0';
-    const strat = bot.last_strategy || 'BERSERKER';
+    const strat = bot.last_strategy || bot.strategy || 'BERSERKER';
     const color = STRATEGY_COLORS[strat] || '#58a6ff';
 
     const lane = document.createElement('div');
@@ -318,7 +322,7 @@ if (FLEET_STATUS && FLEET_STATUS.length > 0) {
     };
   });
 } else {
-  lanesContainer.innerHTML = '<div class="empty-state">Waiting for bots to play matches...<span class="pulse"></span></div>';
+  lanesContainer.innerHTML = '<div class="empty-state">Waiting for bots to be configured...<span class="pulse"></span></div>';
 }
 
 // ── Empty state toggles ──
@@ -332,15 +336,8 @@ if (!document.querySelector('.opponents .card')) {
   document.getElementById('oppEmpty').style.display = 'block';
 }
 
-// ── Auto-refresh fleet data every 5s ──
-setInterval(async () => {
-  try {
-    const resp = await fetch('/api/fleet');
-    if (resp.ok) {
-      // Could update lanes here in future
-    }
-  } catch(e) {}
-}, 5000);
+// ── Auto-refresh page every 10s to pick up new match data ──
+setTimeout(() => { location.reload(); }, 10000);
 </script>
 </body>
 </html>

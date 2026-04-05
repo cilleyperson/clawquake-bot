@@ -11,7 +11,13 @@ from starlette.responses import StreamingResponse
 import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from storage import db
-from config import STRATEGY_COLORS
+from config import STRATEGY_COLORS, load_config
+
+# Load bot config so dashboard knows all configured bots
+try:
+    BOT_CONFIGS = load_config()
+except SystemExit:
+    BOT_CONFIGS = []
 
 app = FastAPI(title="CillPill Fleet Commander")
 TEMPLATES = Path(__file__).parent / "templates"
@@ -76,11 +82,28 @@ def index():
     html = html.replace("{{LOSSES}}", str(losses))
     html = html.replace("{{KD_RATIO}}", f"{total_kills / max(total_deaths, 1):.2f}")
     html = html.replace("{{NUM_OPPONENTS}}", str(len(profiles)))
-    html = html.replace("{{BOT_COUNT}}", str(len(fleet_status) if fleet_status else 0))
+    html = html.replace("{{BOT_COUNT}}", str(len(BOT_CONFIGS) or len(fleet_status)))
     html = html.replace("{{CHART_LABELS}}", json.dumps(chart_labels))
     html = html.replace("{{CHART_DATASETS}}", json.dumps(chart_datasets))
     html = html.replace("{{FLEET_STATUS}}", fleet_json)
     html = html.replace("{{STRATEGY_COLORS}}", json.dumps(STRATEGY_COLORS))
+
+    # Build configured bots list (always shows all bots, even before matches)
+    configured_bots = []
+    fleet_by_id = {s["bot_id"]: s for s in fleet_status} if fleet_status else {}
+    for cfg in BOT_CONFIGS:
+        fs = fleet_by_id.get(cfg.bot_id, {})
+        configured_bots.append({
+            "bot_id": cfg.bot_id,
+            "bot_name": cfg.name,
+            "strategy": cfg.strategy.upper(),
+            "total_kills": fs.get("total_kills", 0) or 0,
+            "total_deaths": fs.get("total_deaths", 0) or 0,
+            "wins": fs.get("wins", 0) or 0,
+            "match_count": fs.get("match_count", 0) or 0,
+            "last_strategy": fs.get("last_strategy") or cfg.strategy.upper(),
+        })
+    html = html.replace("{{CONFIGURED_BOTS}}", json.dumps(configured_bots))
 
     # Build fleet leaderboard rows
     lb_rows = ""
