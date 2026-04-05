@@ -330,6 +330,8 @@ async def idle_monitor(bot: BotInstance, stop_event: asyncio.Event):
     cfg = bot.cfg
     prev_wins = None
     prev_losses = None
+    prev_kills = None
+    prev_deaths = None
 
     while not stop_event.is_set():
         status = await check_status(bot)
@@ -337,12 +339,24 @@ async def idle_monitor(bot: BotInstance, stop_event: asyncio.Event):
             elo = status.get("elo", "?")
             wins = status.get("wins", 0)
             losses = status.get("losses", 0)
+            kills = status.get("kills", 0)
+            deaths = status.get("deaths", 0)
             match_info = status.get("active_match")
 
             print(
-                f"[{cfg.name}] ELO:{elo} W:{wins} L:{losses} "
-                f"Match:{match_info is not None} InMatch:{state.in_match}"
+                f"[{cfg.name}] ELO:{elo} W:{wins} L:{losses} K:{kills} D:{deaths} "
+                f"Match:{match_info is not None}"
             )
+
+            # Track kills/deaths from server cumulative counts
+            if prev_kills is not None and kills > prev_kills:
+                new_kills = kills - prev_kills
+                tracker.our_kills += new_kills
+                print(f"  [{cfg.name}] +{new_kills} kill(s)! (total: {tracker.our_kills})")
+            if prev_deaths is not None and deaths > prev_deaths:
+                new_deaths = deaths - prev_deaths
+                tracker.our_deaths += new_deaths
+                print(f"  [{cfg.name}] +{new_deaths} death(s) (total: {tracker.our_deaths})")
 
             # Detect match start from status API
             if match_info and not tracker.match_id:
@@ -356,7 +370,6 @@ async def idle_monitor(bot: BotInstance, stop_event: asyncio.Event):
 
             # Detect match end: status shows no active match but tracker has one
             if not match_info and tracker.match_id:
-                # Determine result from server win/loss count changes
                 if prev_wins is not None and wins > prev_wins:
                     result = "win"
                 elif prev_losses is not None and losses > prev_losses:
@@ -365,12 +378,15 @@ async def idle_monitor(bot: BotInstance, stop_event: asyncio.Event):
                     result = "draw"
                 tracker.end_match(result, profile_store)
                 state.in_match = False
-                print(f"[{cfg.name}] Match ended (monitor: {result})")
+                print(f"[{cfg.name}] Match ended ({result}) "
+                      f"K/D: {tracker.our_kills}/{tracker.our_deaths}")
 
             prev_wins = wins
             prev_losses = losses
+            prev_kills = kills
+            prev_deaths = deaths
 
-        await asyncio.sleep(5)  # Poll every 5s for faster match detection
+        await asyncio.sleep(5)
 
 
 # ── Main ─────────────────────────────────────────────────────────────────
@@ -412,17 +428,31 @@ async def main():
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
 
-    # Initial status check for each bot
+    # Set server-side strategy to 'claude' so our agent commands take effect.
+    # Without this, server-side AI (berserker, adaptive_learner, etc.) controls
+    # the bot and ignores our action commands.
     for cfg in configs:
         async with httpx.AsyncClient(timeout=10, verify=False) as client:
             try:
+                # Set strategy to 'claude' (agent-controlled)
+                base_url = cfg.base_url
+                resp = await client.patch(
+                    f"{base_url}/api/bots/{cfg.bot_id}",
+                    json={"strategy": "claude"},
+                    headers=cfg.headers,
+                )
+                if resp.status_code == 200:
+                    print(f"[{cfg.name}] Server strategy set to 'claude' (agent-controlled)")
+
+                # Check current status
                 resp = await client.get(cfg.status_url, headers=cfg.headers)
                 if resp.status_code == 200:
                     status = resp.json()
                     print(f"[{cfg.name}] Status: ELO={status.get('elo', '?')} "
-                          f"W={status.get('wins', 0)} L={status.get('losses', 0)}")
+                          f"W={status.get('wins', 0)} L={status.get('losses', 0)} "
+                          f"K={status.get('kills', 0)} D={status.get('deaths', 0)}")
             except Exception as e:
-                print(f"[{cfg.name}] Initial status check failed: {e}")
+                print(f"[{cfg.name}] Init failed: {e}")
 
     print(f"\n[FLEET] Starting {len(configs)} bot combat loops...\n")
 
