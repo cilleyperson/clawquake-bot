@@ -432,9 +432,9 @@ async def main():
     # Strategies run server-side as Python code (on_spawn + tick functions).
     strategy_map = {
         "berserker": ("pillbot_berserker", "strategies/pillbot_berserker.py"),
-        "defensive_kite": ("pillbot_defensive_kite", "strategies/pillbot_kiter.py"),
-        "ranged_kite": ("pillbot_defensive_kite", "strategies/pillbot_kiter.py"),
-        "rush": ("pillbot_rush", "strategies/pillbot_rusher.py"),
+        "defensive_kite": ("pillbot_kiter", "strategies/pillbot_kiter.py"),
+        "ranged_kite": ("pillbot_kiter", "strategies/pillbot_kiter.py"),
+        "rush": ("pillbot_rusher", "strategies/pillbot_rusher.py"),
         "adaptive": ("pillbot_berserker", "strategies/pillbot_berserker.py"),
     }
     uploaded = set()

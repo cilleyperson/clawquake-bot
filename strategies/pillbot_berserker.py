@@ -1,63 +1,57 @@
 """
-PillBot Berserker: Maximum aggression, close distance, never stop attacking.
-
-Rushes enemy, circle-strafes at close range, jumps erratically to dodge.
-Aims directly at enemy position. Picks up items while roaming.
+PillBot Berserker v2: Aggressive hunter-killer.
+Based on the proven circlestrafe pattern with more aggression.
 """
 
-import math
 import random
 
 STRATEGY_NAME = "PillBot Berserker"
-STRATEGY_VERSION = "1.1"
+STRATEGY_VERSION = "2.0"
 
 
 def on_spawn(ctx):
     ctx.strafe_dir = 1
     ctx.strafe_timer = 0
-    ctx.strafe_switch = random.randint(10, 30)
+    ctx.strafe_switch = random.randint(8, 25)
 
 
 async def tick(bot, game, ctx):
     actions = []
     nearest = game.nearest_player()
-    health = game.my_health or 100
 
     if not nearest:
-        # Hunt: move forward, turn randomly, grab items
+        # Hunt: move forward aggressively, random turns
         actions.append("move_forward")
         if random.random() < 0.15:
-            actions.append(f"turn_right {random.randint(-45, 45)}")
-        items = game.items or []
-        if items and random.random() < 0.3:
-            closest = min(items, key=lambda i: game.distance_to(i["position"]))
-            ip = closest["position"]
-            actions.append(f"aim_at {ip[0]} {ip[1]} {ip[2]}")
-            actions.append("move_forward")
+            angle = random.randint(-60, 60)
+            actions.append(f"turn_right {angle}")
+        # Fire randomly in case someone appears
+        if random.random() < 0.1:
+            actions.append("attack")
         return actions
 
     pos = nearest["position"]
     dist = game.distance_to(pos)
 
-    # Always aim and attack
+    # Aim at enemy
     actions.append(f"aim_at {pos[0]} {pos[1]} {pos[2]}")
+
+    # Always attack when enemy visible
     actions.append("attack")
 
-    # Movement: close distance aggressively
-    if dist > 300:
-        # Sprint to enemy
+    # Close distance aggressively
+    if dist > 400:
+        # Far: sprint directly
         actions.append("move_forward")
-        if random.random() < 0.1:
-            actions.append("jump")
-    elif dist > 100:
-        # Advance while strafing
+    elif dist > 150:
+        # Mid: advance while strafing
         actions.append("move_forward")
         if ctx.strafe_dir > 0:
             actions.append("move_left")
         else:
             actions.append("move_right")
     else:
-        # Point blank: circle-strafe
+        # Close: circle-strafe rapidly
         if ctx.strafe_dir > 0:
             actions.append("move_left")
         else:
@@ -70,14 +64,10 @@ async def tick(bot, game, ctx):
     if ctx.strafe_timer > ctx.strafe_switch:
         ctx.strafe_dir *= -1
         ctx.strafe_timer = 0
-        ctx.strafe_switch = random.randint(8, 25)
+        ctx.strafe_switch = random.randint(6, 20)
 
     # Dodge jumps
-    if random.random() < 0.08:
-        actions.append("jump")
-
-    # Low health: more evasive but keep fighting
-    if health < 40:
+    if random.random() < 0.07:
         actions.append("jump")
 
     return actions

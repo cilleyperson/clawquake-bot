@@ -14,43 +14,40 @@ def main():
     configs = load_config()
     base_url = configs[0].base_url
 
-    # Strategy files mapped to bot config strategy names
+    # Strategy files to upload
     strategy_files = {
-        "berserker": "strategies/pillbot_berserker.py",
-        "defensive_kite": "strategies/pillbot_kiter.py",
-        "rush": "strategies/pillbot_rusher.py",
+        "pillbot_berserker": "strategies/pillbot_berserker.py",
+        "pillbot_kiter": "strategies/pillbot_kiter.py",
+        "pillbot_rusher": "strategies/pillbot_rusher.py",
     }
 
     # Upload each strategy
     print("Uploading strategies...")
+    headers = {
+        "X-Agent-Key": configs[0].agent_key,
+        "Content-Type": "application/json",
+    }
     for name, path in strategy_files.items():
         source = Path(path).read_text()
-        custom_name = f"pillbot_{name}"
-
-        # Use first bot's key for auth
-        headers = {
-            "X-Agent-Key": configs[0].agent_key,
-            "Content-Type": "application/json",
-        }
         resp = httpx.put(
-            f"{base_url}/api/strategies/custom/{custom_name}",
+            f"{base_url}/api/strategies/custom/{name}",
             json={"source": source},
             headers=headers,
             verify=False,
         )
         if resp.status_code in (200, 201):
-            print(f"  Uploaded custom:{custom_name}")
+            print(f"  Uploaded custom:{name}")
         else:
-            print(f"  FAILED {custom_name}: {resp.status_code} {resp.text[:200]}")
+            print(f"  FAILED {name}: {resp.status_code} {resp.text[:200]}")
 
     # Assign strategies to bots
     print("\nAssigning strategies to bots...")
     strategy_map = {
         "berserker": "custom:pillbot_berserker",
-        "defensive_kite": "custom:pillbot_defensive_kite",
-        "ranged_kite": "custom:pillbot_kiter",  # kiter works for both kite styles
-        "rush": "custom:pillbot_rush",
-        "adaptive": "custom:pillbot_berserker",  # default to berserker
+        "defensive_kite": "custom:pillbot_kiter",
+        "ranged_kite": "custom:pillbot_kiter",
+        "rush": "custom:pillbot_rusher",
+        "adaptive": "custom:pillbot_berserker",
     }
 
     for cfg in configs:
