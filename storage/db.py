@@ -25,17 +25,19 @@ def _get_conn() -> sqlite3.Connection:
 
 def init_db():
     conn = _get_conn()
-    # Check for schema migration need
+    # Check for schema migration: only error if table exists but column is missing
     try:
         conn.execute("SELECT bot_id FROM matches LIMIT 1")
-    except sqlite3.OperationalError:
-        # Column doesn't exist — old schema
-        print("[DB] Schema outdated: missing bot_id columns.")
-        print("[DB] Delete data/cillpill.db and restart to apply new schema.")
-        import sys
-        sys.exit(1)
-    except Exception:
-        pass  # Table doesn't exist yet, will be created below
+    except sqlite3.OperationalError as e:
+        err_msg = str(e).lower()
+        if "no such table" in err_msg:
+            pass  # Fresh DB, table will be created below
+        else:
+            # Table exists but column is missing — old schema
+            print("[DB] Schema outdated: missing bot_id columns.")
+            print("[DB] Delete data/cillpill.db and restart to apply new schema.")
+            import sys
+            sys.exit(1)
 
     with open(SCHEMA_PATH) as f:
         conn.executescript(f.read())
