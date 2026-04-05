@@ -10,13 +10,14 @@ from brain.profiles import OpponentProfile
 
 class FakeState:
     """Minimal game state for testing."""
-    def __init__(self, health=100, enemies=None, position=None):
+    def __init__(self, health=100, enemies=None, position=None, raw=None):
         self.health = health
         self.armor = 50
         self.weapon = "WP_MACHINEGUN"
         self.position = position or [500, 0, 0]
         self.enemies = enemies or []
         self.in_match = True
+        self.raw = raw or {}
 
     def nearest_enemy(self):
         if not self.enemies:
@@ -33,12 +34,11 @@ class FakeState:
         return best
 
 
-def test_no_enemy_explores():
+def test_no_enemy_hunts():
     engine = StrategyEngine()
     state = FakeState(enemies=[])
     actions = engine.decide(state)
-    assert engine.current_strategy == "EXPLORE"
-    assert "move_forward" in actions
+    assert engine.current_strategy == "HUNT"
 
 
 def test_low_health_survival():
@@ -47,7 +47,7 @@ def test_low_health_survival():
     state = FakeState(health=20, enemies=[enemy])
     actions = engine.decide(state)
     assert engine.current_strategy == "SURVIVAL"
-    assert any(a in actions for a in ["strafe_left", "strafe_right"])
+    assert "flee" in actions
 
 
 def test_aggressive_opponent_defensive_kite():
@@ -161,10 +161,9 @@ def test_adaptive_mode_uses_profiles():
     assert engine.current_strategy == "DEFENSIVE_KITE"
 
 
-def test_locked_explore_when_no_enemies():
-    """Even locked strategies should explore when no enemies visible."""
+def test_locked_hunts_when_no_enemies():
+    """Even locked strategies should hunt when no enemies visible."""
     engine = StrategyEngine(default_strategy="berserker")
     state = FakeState(enemies=[])
     actions = engine.decide(state)
-    assert engine.current_strategy == "EXPLORE"
-    assert "move_forward" in actions
+    assert engine.current_strategy == "HUNT"

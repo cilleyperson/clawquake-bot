@@ -46,7 +46,7 @@ STRATEGY_COLORS = {
     "RANGED_KITE": "#79c0ff",
     "RUSH": "#d2a8ff",
     "ADAPTIVE": "#3fb950",
-    "EXPLORE": "#8b949e",
+    "HUNT": "#8b949e",
     "SURVIVAL": "#ffa657",
 }
 
