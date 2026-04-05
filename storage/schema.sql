@@ -1,5 +1,7 @@
 CREATE TABLE IF NOT EXISTS matches (
     match_id INTEGER PRIMARY KEY,
+    bot_id INTEGER,
+    bot_name TEXT,
     map_name TEXT,
     started_at TEXT,
     ended_at TEXT,
@@ -12,6 +14,7 @@ CREATE TABLE IF NOT EXISTS matches (
 CREATE TABLE IF NOT EXISTS kill_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     match_id INTEGER,
+    bot_id INTEGER,
     timestamp REAL,
     killer TEXT,
     victim TEXT,
@@ -38,6 +41,8 @@ CREATE TABLE IF NOT EXISTS decision_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     timestamp REAL,
     match_id INTEGER,
+    bot_id INTEGER,
+    bot_name TEXT,
     strategy TEXT,
     target TEXT,
     commentary TEXT,

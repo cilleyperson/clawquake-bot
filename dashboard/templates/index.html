@@ -3,122 +3,344 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CillPill Dashboard</title>
+<title>CillPill Fleet Commander</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
 <style>
-  :root { --bg: #0d1117; --card: #161b22; --border: #30363d; --text: #e6edf3;
-          --dim: #8b949e; --green: #3fb950; --red: #f85149; --blue: #58a6ff; }
+  :root {
+    --bg: #0d1117; --card: #161b22; --border: #30363d; --text: #e6edf3;
+    --dim: #8b949e; --green: #3fb950; --red: #f85149; --blue: #58a6ff;
+    --purple: #d2a8ff; --orange: #ffa657; --light-blue: #79c0ff;
+  }
   * { margin: 0; padding: 0; box-sizing: border-box; }
-  body { background: var(--bg); color: var(--text); font-family: -apple-system, 'Segoe UI', monospace; padding: 24px; }
-  h1 { font-size: 1.5rem; margin-bottom: 8px; }
-  h2 { font-size: 1.1rem; color: var(--dim); margin: 24px 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
-  h3 { font-size: 1rem; margin-bottom: 8px; }
-  .header { display: flex; align-items: baseline; gap: 16px; margin-bottom: 24px; }
-  .header .subtitle { color: var(--dim); font-size: 0.9rem; }
+  body { background: var(--bg); color: var(--text); font-family: -apple-system, 'Segoe UI', monospace; padding: 20px; }
 
-  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; margin-bottom: 24px; }
-  .stat-box { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px; text-align: center; }
-  .stat-box .value { font-size: 1.8rem; font-weight: 700; }
-  .stat-box .label { font-size: 0.75rem; color: var(--dim); text-transform: uppercase; letter-spacing: 0.05em; }
+  /* Fleet Header */
+  .fleet-header {
+    display: flex; align-items: baseline; gap: 24px;
+    margin-bottom: 20px; padding-bottom: 12px;
+    border-bottom: 2px solid var(--border);
+  }
+  .fleet-header h1 { font-size: 1.4rem; letter-spacing: 0.05em; }
+  .fleet-header .meta { color: var(--dim); font-size: 0.85rem; }
 
-  .chart-container { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 24px; max-height: 300px; }
+  /* Section headings */
+  h2 {
+    font-size: 0.9rem; color: var(--dim); margin: 20px 0 10px;
+    text-transform: uppercase; letter-spacing: 0.08em;
+    border-bottom: 1px solid var(--border); padding-bottom: 4px;
+  }
 
-  table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
-  th, td { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--border); }
-  th { color: var(--dim); font-weight: 600; text-transform: uppercase; font-size: 0.7rem; letter-spacing: 0.05em; }
+  /* Stats bar */
+  .stats {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+    gap: 10px; margin-bottom: 16px;
+  }
+  .stat-box {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 6px; padding: 12px; text-align: center;
+  }
+  .stat-box .value { font-size: 1.6rem; font-weight: 700; }
+  .stat-box .label {
+    font-size: 0.65rem; color: var(--dim);
+    text-transform: uppercase; letter-spacing: 0.05em;
+  }
+
+  /* Bot Lanes (F1 Race Control) */
+  .bot-lanes {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 12px; margin-bottom: 16px;
+  }
+  .bot-lane {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 8px; padding: 14px;
+    border-top: 3px solid var(--border);
+    transition: border-top-color 0.3s ease;
+  }
+  .bot-lane.in-match { border-top-color: var(--accent-color, var(--blue)); }
+  .bot-lane .bot-header {
+    display: flex; justify-content: space-between; align-items: center;
+    margin-bottom: 10px;
+  }
+  .bot-lane .bot-name { font-size: 1.1rem; font-weight: 700; }
+  .bot-lane .strategy-badge {
+    font-size: 0.7rem; padding: 2px 8px; border-radius: 3px;
+    font-weight: 600; text-transform: uppercase;
+    background: rgba(255,255,255,0.08);
+  }
+  .bot-lane .match-badge {
+    font-size: 0.6rem; padding: 1px 6px; border-radius: 3px;
+    background: var(--green); color: #000; font-weight: 700;
+    margin-left: 8px;
+  }
+  .bot-lane .telemetry {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+    font-size: 0.8rem; color: var(--dim); margin-bottom: 8px;
+  }
+  .bot-lane .telemetry .val { color: var(--text); font-weight: 600; }
+  .bot-lane .hp-bar {
+    height: 4px; background: var(--border); border-radius: 2px;
+    margin-bottom: 10px; overflow: hidden;
+  }
+  .bot-lane .hp-bar .fill { height: 100%; border-radius: 2px; transition: width 0.3s; }
+  .bot-lane .live-feed {
+    max-height: 100px; overflow-y: auto;
+    font-size: 0.7rem; color: var(--dim); font-family: monospace;
+    border-top: 1px solid var(--border); padding-top: 6px;
+  }
+  .bot-lane .live-entry { padding: 2px 0; }
+  .bot-lane .live-entry .strat { font-weight: 700; }
+
+  /* Empty states */
+  .empty-state {
+    color: var(--dim); font-size: 0.8rem; padding: 16px;
+    text-align: center; font-style: italic;
+  }
+  .empty-state .pulse {
+    display: inline-block; width: 6px; height: 6px;
+    background: var(--dim); border-radius: 50%; margin-left: 6px;
+    animation: pulse 2s ease-in-out infinite;
+  }
+  @keyframes pulse { 0%,100% { opacity: 0.3; } 50% { opacity: 1; } }
+
+  /* Charts */
+  .chart-container {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 8px; padding: 14px; margin-bottom: 16px;
+    max-height: 280px;
+  }
+
+  /* Tables */
+  table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+  th, td { padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--border); }
+  th {
+    color: var(--dim); font-weight: 600; text-transform: uppercase;
+    font-size: 0.65rem; letter-spacing: 0.05em;
+  }
   tr.win td:last-child { color: var(--green); }
   tr.loss td:last-child { color: var(--red); }
 
-  .opponents { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px; }
-  .card h3 { color: var(--blue); }
-  .card .stat { font-size: 0.8rem; color: var(--dim); margin: 4px 0; }
+  /* Heatmap */
+  .heatmap { margin-bottom: 16px; }
+  .heatmap th, .heatmap td { text-align: center; padding: 8px; min-width: 60px; }
+  .strat-label { font-weight: 700; text-align: left !important; }
+  .hm-cell { font-weight: 600; }
+  .hm-none { color: var(--dim); }
 
-  .live-feed { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px;
-               max-height: 250px; overflow-y: auto; font-family: monospace; font-size: 0.8rem; }
-  .live-entry { padding: 4px 0; border-bottom: 1px solid var(--border); color: var(--dim); }
-  .live-entry .strategy { color: var(--green); font-weight: 700; }
+  /* Opponent cards */
+  .opponents {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 10px;
+  }
+  .card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 8px; padding: 12px;
+  }
+  .card h3 { color: var(--blue); font-size: 0.9rem; margin-bottom: 6px; }
+  .card .stat { font-size: 0.75rem; color: var(--dim); margin: 3px 0; }
+
+  /* Leaderboard + H2H section grid */
+  .analytics-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px;
+  }
+  .analytics-panel {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 8px; padding: 14px;
+  }
+  .analytics-panel h3 {
+    font-size: 0.75rem; color: var(--dim); text-transform: uppercase;
+    letter-spacing: 0.05em; margin-bottom: 8px;
+  }
+
+  /* Responsive */
+  @media (max-width: 1279px) {
+    .bot-lanes { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+    .analytics-grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 767px) {
+    body { padding: 12px; }
+    .bot-lanes { grid-template-columns: 1fr; }
+    .stats { grid-template-columns: repeat(3, 1fr); }
+    .fleet-header { flex-direction: column; gap: 4px; }
+    .opponents { grid-template-columns: 1fr 1fr; }
+  }
+
+  /* Accessibility */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 </style>
 </head>
 <body>
-<div class="header">
-  <h1>CillPill</h1>
-  <span class="subtitle">Adaptive Learning Dashboard</span>
-</div>
 
-<div class="stats">
+<header class="fleet-header" role="banner">
+  <h1>CILLPILL FLEET COMMANDER</h1>
+  <span class="meta">{{BOT_COUNT}} bots</span>
+  <span class="meta">K/D: {{KD_RATIO}}</span>
+  <span class="meta">W/L: {{WINS}}/{{LOSSES}}</span>
+</header>
+
+<div class="stats" role="region" aria-label="Fleet statistics">
   <div class="stat-box"><div class="value">{{TOTAL_MATCHES}}</div><div class="label">Matches</div></div>
   <div class="stat-box"><div class="value">{{WINS}}/{{LOSSES}}</div><div class="label">W/L</div></div>
-  <div class="stat-box"><div class="value">{{KD_RATIO}}</div><div class="label">K/D Ratio</div></div>
-  <div class="stat-box"><div class="value">{{TOTAL_KILLS}}</div><div class="label">Total Kills</div></div>
-  <div class="stat-box"><div class="value">{{NUM_OPPONENTS}}</div><div class="label">Opponents Profiled</div></div>
+  <div class="stat-box"><div class="value">{{KD_RATIO}}</div><div class="label">K/D</div></div>
+  <div class="stat-box"><div class="value">{{TOTAL_KILLS}}</div><div class="label">Kills</div></div>
+  <div class="stat-box"><div class="value">{{NUM_OPPONENTS}}</div><div class="label">Profiled</div></div>
 </div>
 
-<h2>Learning Curve</h2>
+<h2>Bot Telemetry</h2>
+<div class="bot-lanes" id="botLanes" role="region" aria-label="Bot telemetry lanes" aria-live="polite">
+  <!-- Populated by JS from fleet status, or shows empty state -->
+</div>
+
+<h2>Comparative K/D</h2>
 <div class="chart-container">
-  <canvas id="kdChart"></canvas>
+  <canvas id="kdChart" role="img" aria-label="Comparative K/D ratio chart"></canvas>
 </div>
 
-<h2>Live Decisions</h2>
-<div class="live-feed" id="liveFeed">
-  <div class="live-entry" style="color: var(--dim)">Connecting to live stream...</div>
+<div class="analytics-grid">
+  <div class="analytics-panel">
+    <h3>Fleet Leaderboard</h3>
+    <table aria-label="Fleet leaderboard">
+      <thead><tr><th>#</th><th>Bot</th><th>K/D</th><th>WR</th><th>Matches</th></tr></thead>
+      <tbody id="leaderboard">{{LEADERBOARD_ROWS}}</tbody>
+    </table>
+    <div id="lbEmpty" class="empty-state" style="display:none">
+      Fleet standings update after first match<span class="pulse"></span>
+    </div>
+  </div>
+  <div class="analytics-panel">
+    <h3>Bot vs Bot</h3>
+    <table aria-label="Head to head results">
+      <thead><tr><th>Bot</th><th>vs</th><th>K/D</th><th>Result</th></tr></thead>
+      <tbody id="h2hBody">{{H2H_ROWS}}</tbody>
+    </table>
+    <div id="h2hEmpty" class="empty-state" style="display:none">
+      Head-to-head stats appear when your bots face each other
+    </div>
+  </div>
 </div>
 
-<h2>Opponent Dossiers</h2>
+<h2>Strategy Performance</h2>
+<div class="analytics-panel">
+  {{HEATMAP_HTML}}
+</div>
+
+<h2>Shared Intelligence</h2>
 <div class="opponents">
   {{OPPONENT_CARDS}}
 </div>
+<div id="oppEmpty" class="empty-state" style="display:none">
+  Opponent dossiers build as your fleet encounters new players<span class="pulse"></span>
+</div>
 
 <h2>Match History</h2>
-<table>
-  <thead><tr><th>Match</th><th>Map</th><th>Opponents</th><th>K/D</th><th>Result</th></tr></thead>
+<table aria-label="Match history">
+  <thead><tr><th>Match</th><th>Bot</th><th>Map</th><th>Opponents</th><th>K/D</th><th>Result</th></tr></thead>
   <tbody>{{MATCH_ROWS}}</tbody>
 </table>
 
 <script>
-const ctx = document.getElementById('kdChart').getContext('2d');
-new Chart(ctx, {
-  type: 'line',
-  data: {
-    labels: {{KD_LABELS}},
-    datasets: [{
-      label: 'Cumulative K/D',
-      data: {{KD_VALUES}},
-      borderColor: '#58a6ff',
-      backgroundColor: 'rgba(88,166,255,0.1)',
-      fill: true,
-      tension: 0.3,
-    }]
-  },
-  options: {
-    responsive: true,
-    maintainAspectRatio: false,
-    plugins: { legend: { display: false } },
-    scales: {
-      x: { grid: { color: '#30363d' }, ticks: { color: '#8b949e' } },
-      y: { grid: { color: '#30363d' }, ticks: { color: '#8b949e' },
-           title: { display: true, text: 'K/D Ratio', color: '#8b949e' } }
-    }
-  }
-});
+const STRATEGY_COLORS = {{STRATEGY_COLORS}};
+const FLEET_STATUS = {{FLEET_STATUS}};
 
-// SSE live feed
-const feed = document.getElementById('liveFeed');
-const es = new EventSource('/live');
-es.onmessage = function(e) {
-  const d = JSON.parse(e.data);
-  const entry = document.createElement('div');
-  entry.className = 'live-entry';
-  entry.innerHTML = `<span class="strategy">${d.strategy}</span> ${d.commentary}`;
-  feed.prepend(entry);
-  while (feed.children.length > 50) feed.removeChild(feed.lastChild);
-};
-es.onerror = function() {
-  const entry = document.createElement('div');
-  entry.className = 'live-entry';
-  entry.textContent = 'Stream disconnected. Retrying...';
-  feed.prepend(entry);
-};
+// ── Comparative K/D Chart ──
+const ctx = document.getElementById('kdChart').getContext('2d');
+const datasets = {{CHART_DATASETS}};
+const labels = {{CHART_LABELS}};
+
+if (datasets.length > 0 && labels.length > 0) {
+  new Chart(ctx, {
+    type: 'line',
+    data: { labels, datasets },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { labels: { color: '#8b949e' } } },
+      scales: {
+        x: { grid: { color: '#30363d' }, ticks: { color: '#8b949e' } },
+        y: { grid: { color: '#30363d' }, ticks: { color: '#8b949e' },
+             title: { display: true, text: 'Cumulative K/D', color: '#8b949e' } }
+      }
+    }
+  });
+} else {
+  document.getElementById('kdChart').parentElement.innerHTML =
+    '<div class="empty-state">K/D curves appear after first match<span class="pulse"></span></div>';
+}
+
+// ── Bot Lanes (from fleet status + SSE) ──
+const lanesContainer = document.getElementById('botLanes');
+
+if (FLEET_STATUS && FLEET_STATUS.length > 0) {
+  FLEET_STATUS.forEach(bot => {
+    const tk = bot.total_kills || 0;
+    const td = bot.total_deaths || 0;
+    const wr = bot.match_count > 0 ? (bot.wins / bot.match_count * 100).toFixed(0) : '0';
+    const strat = bot.last_strategy || 'BERSERKER';
+    const color = STRATEGY_COLORS[strat] || '#58a6ff';
+
+    const lane = document.createElement('div');
+    lane.className = 'bot-lane';
+    lane.style.setProperty('--accent-color', color);
+    lane.setAttribute('role', 'region');
+    lane.setAttribute('aria-label', `Bot ${bot.bot_name} telemetry`);
+    lane.innerHTML = `
+      <div class="bot-header">
+        <span class="bot-name" style="color:${color}">${bot.bot_name}</span>
+        <span class="strategy-badge" style="color:${color}">${strat}</span>
+      </div>
+      <div class="hp-bar"><div class="fill" style="width:100%;background:var(--green)"></div></div>
+      <div class="telemetry">
+        <div>K/D: <span class="val">${tk}/${td}</span></div>
+        <div>WR: <span class="val">${wr}%</span></div>
+        <div>Matches: <span class="val">${bot.match_count}</span></div>
+        <div>Wins: <span class="val">${bot.wins}</span></div>
+      </div>
+      <div class="live-feed" id="feed-${bot.bot_id}">
+        <div class="live-entry" style="color:var(--dim)">Listening for decisions...<span class="pulse"></span></div>
+      </div>
+    `;
+    lanesContainer.appendChild(lane);
+
+    // SSE per bot
+    const feed = lane.querySelector('.live-feed');
+    const es = new EventSource('/live/' + bot.bot_id);
+    es.onmessage = function(e) {
+      const d = JSON.parse(e.data);
+      const entry = document.createElement('div');
+      entry.className = 'live-entry';
+      const stratColor = STRATEGY_COLORS[d.strategy] || '#8b949e';
+      entry.innerHTML = '<span class="strat" style="color:' + stratColor + '">' + d.strategy + '</span> ' + d.commentary;
+      feed.prepend(entry);
+      while (feed.children.length > 50) feed.removeChild(feed.lastChild);
+    };
+  });
+} else {
+  lanesContainer.innerHTML = '<div class="empty-state">Waiting for bots to play matches...<span class="pulse"></span></div>';
+}
+
+// ── Empty state toggles ──
+if (!document.querySelector('#leaderboard tr')) {
+  document.getElementById('lbEmpty').style.display = 'block';
+}
+if (!document.querySelector('#h2hBody tr')) {
+  document.getElementById('h2hEmpty').style.display = 'block';
+}
+if (!document.querySelector('.opponents .card')) {
+  document.getElementById('oppEmpty').style.display = 'block';
+}
+
+// ── Auto-refresh fleet data every 5s ──
+setInterval(async () => {
+  try {
+    const resp = await fetch('/api/fleet');
+    if (resp.ok) {
+      // Could update lanes here in future
+    }
+  } catch(e) {}
+}, 5000);
 </script>
 </body>
 </html>

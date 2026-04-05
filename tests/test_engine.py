@@ -120,3 +120,51 @@ def test_commentary_generated():
     assert engine.last_commentary
     assert "talky_bot" in engine.last_commentary
     assert "aggr=" in engine.last_commentary
+
+
+# ── Locked Strategy Tests ──────────────────────────────────────────────
+
+
+def test_locked_strategy_berserker():
+    engine = StrategyEngine(default_strategy="berserker")
+    assert engine.locked_strategy == "BERSERKER"
+    # Should use berserker even with a profile suggesting otherwise
+    profile = OpponentProfile("aggro_bot")
+    profile.aggression_score = 0.9
+    profile.matches_seen = 5
+    enemy = {"name": "aggro_bot", "position": [700, 0, 0]}
+    state = FakeState(enemies=[enemy])
+    engine.decide(state, profile)
+    assert engine.current_strategy == "BERSERKER"  # Locked, not DEFENSIVE_KITE
+
+
+def test_locked_strategy_survival_override():
+    """SURVIVAL should override even when strategy is locked."""
+    engine = StrategyEngine(default_strategy="rush")
+    assert engine.locked_strategy == "RUSH"
+    enemy = {"name": "bot1", "position": [300, 0, 0]}
+    state = FakeState(health=15, enemies=[enemy])
+    engine.decide(state)
+    assert engine.current_strategy == "SURVIVAL"  # Override applies
+
+
+def test_adaptive_mode_uses_profiles():
+    """adaptive mode should behave like the original profile-based selection."""
+    engine = StrategyEngine(default_strategy="adaptive")
+    assert engine.locked_strategy is None
+    profile = OpponentProfile("aggro_bot")
+    profile.aggression_score = 0.8
+    profile.matches_seen = 3
+    enemy = {"name": "aggro_bot", "position": [700, 0, 0]}
+    state = FakeState(enemies=[enemy])
+    engine.decide(state, profile)
+    assert engine.current_strategy == "DEFENSIVE_KITE"
+
+
+def test_locked_explore_when_no_enemies():
+    """Even locked strategies should explore when no enemies visible."""
+    engine = StrategyEngine(default_strategy="berserker")
+    state = FakeState(enemies=[])
+    actions = engine.decide(state)
+    assert engine.current_strategy == "EXPLORE"
+    assert "move_forward" in actions

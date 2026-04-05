@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """
-CillPill — ClawQuake adaptive combat bot.
+CillPill Fleet Commander — Multi-bot ClawQuake adaptive combat system.
 
-Connects via WebSocket for real-time game state, uses HTTP API for actions.
-Profiles opponents across matches and adapts strategy based on observed behavior.
+Runs multiple bots simultaneously via FleetCommander. Each bot has its own
+WebSocket connection, action loop, and match tracker. All bots share one
+ProfileStore for cross-bot opponent intelligence.
+
+Config: bots.json (see bots.example.json)
+Dashboard: uvicorn dashboard.app:app --port 8099 (separate process)
 """
 
 import asyncio
@@ -12,14 +16,14 @@ import math
 import random
 import signal
 import ssl
-import sys
 import time
 
 import httpx
 import websockets
 
-from brain.engine import StrategyEngine
-from brain.profiles import ProfileStore, WEAPON_NAMES
+from config import load_config, STRATEGY_COLORS
+from brain.profiles import ProfileStore
+from fleet import BotInstance, FleetCommander
 from storage import db
 
 # Allow self-signed certificates from the game server
@@ -27,28 +31,11 @@ SSL_CONTEXT = ssl.create_default_context()
 SSL_CONTEXT.check_hostname = False
 SSL_CONTEXT.verify_mode = ssl.CERT_NONE
 
-# ── Configuration ────────────────────────────────────────────────────────────
-
-BASE_URL = "https://clawquake.johnbest.ai"
-BOT_ID = 8
-BOT_NAME = "cillpill"
-AGENT_KEY = "cq_e0faf5ffe1cdff73ee7f3b32f8dfdb6d60da073a"
-
-OBSERVE_URL = f"{BASE_URL}/api/agent/observe?bot_id={BOT_ID}"
-ACT_URL = f"{BASE_URL}/api/agent/act?bot_id={BOT_ID}"
-READY_URL = f"{BASE_URL}/api/agent/ready?bot_id={BOT_ID}"
-STATUS_URL = f"{BASE_URL}/api/agent/bot-status?bot_id={BOT_ID}"
-WS_URL = f"wss://clawquake.johnbest.ai/api/agent/stream?bot_id={BOT_ID}&agent_key={AGENT_KEY}"
-
-HEADERS = {
-    "X-Agent-Key": AGENT_KEY,
-    "Content-Type": "application/json",
-}
-
 ACTION_INTERVAL = 0.15
-DECISION_FLUSH_INTERVAL = 1.0  # Flush decision log buffer every 1s
+DECISION_FLUSH_INTERVAL = 1.0
 
-# ── Game State ───────────────────────────────────────────────────────────────
+
+# ── Game State ───────────────────────────────────────────────────────────
 
 class GameState:
     """Tracks the latest known game state."""
@@ -98,63 +85,66 @@ class GameState:
         return best
 
 
-# ── HTTP Client ──────────────────────────────────────────────────────────────
+# ── HTTP Client ──────────────────────────────────────────────────────────
 
-async def send_action(client: httpx.AsyncClient, action: str) -> bool:
+async def send_action(bot: BotInstance, action: str) -> bool:
     try:
-        resp = await client.post(ACT_URL, json={"action": action}, headers=HEADERS)
+        resp = await bot.client.post(
+            bot.cfg.act_url, json={"action": action}, headers=bot.cfg.headers
+        )
         return resp.status_code == 200
     except httpx.TimeoutException:
-        print(f"[HTTP] Timeout sending {action}")
+        print(f"[{bot.cfg.name}] Timeout sending {action}")
         return False
     except Exception as e:
-        print(f"[HTTP] Error sending {action}: {type(e).__name__}: {e}")
+        print(f"[{bot.cfg.name}] Error sending {action}: {type(e).__name__}: {e}")
         return False
 
 
-async def observe(client: httpx.AsyncClient) -> dict:
+async def observe(bot: BotInstance) -> dict:
     try:
-        resp = await client.get(OBSERVE_URL, headers=HEADERS)
+        resp = await bot.client.get(bot.cfg.observe_url, headers=bot.cfg.headers)
         if resp.status_code == 200:
             return resp.json()
-        print(f"[HTTP] Observe returned {resp.status_code}")
+        print(f"[{bot.cfg.name}] Observe returned {resp.status_code}")
     except httpx.TimeoutException:
-        print("[HTTP] Observe timeout")
+        print(f"[{bot.cfg.name}] Observe timeout")
     except Exception as e:
-        print(f"[HTTP] Observe error: {type(e).__name__}: {e}")
+        print(f"[{bot.cfg.name}] Observe error: {type(e).__name__}: {e}")
     return {}
 
 
-async def check_status(client: httpx.AsyncClient) -> dict:
+async def check_status(bot: BotInstance) -> dict:
     try:
-        resp = await client.get(STATUS_URL, headers=HEADERS)
+        resp = await bot.client.get(bot.cfg.status_url, headers=bot.cfg.headers)
         if resp.status_code == 200:
             return resp.json()
     except Exception as e:
-        print(f"[HTTP] Status error: {type(e).__name__}: {e}")
+        print(f"[{bot.cfg.name}] Status error: {type(e).__name__}: {e}")
     return {}
 
 
-async def set_ready(client: httpx.AsyncClient) -> dict:
+async def set_ready(bot: BotInstance) -> dict:
     try:
-        resp = await client.post(READY_URL, headers=HEADERS)
+        resp = await bot.client.post(bot.cfg.ready_url, headers=bot.cfg.headers)
         return resp.json()
     except Exception as e:
         return {"error": str(e)}
 
 
-# ── Match Tracker ────────────────────────────────────────────────────────────
+# ── Match Tracker ────────────────────────────────────────────────────────
 
 class MatchTracker:
-    """Tracks per-match data: kill events, position samples, K/D counts."""
+    """Tracks per-match data for a specific bot."""
 
-    def __init__(self):
+    def __init__(self, bot_id: int, bot_name: str):
+        self.bot_id = bot_id
+        self.bot_name = bot_name
         self.match_id = None
         self.opponents = []
         self.kill_events = []
         self.our_kills = 0
         self.our_deaths = 0
-        # Rolling 60s position buffer per opponent: {name: [(ts, distance), ...]}
         self.position_history: dict[str, list[tuple]] = {}
 
     def start_match(self, match_id: int, map_name: str, opponents: list[str],
@@ -165,8 +155,10 @@ class MatchTracker:
         self.our_kills = 0
         self.our_deaths = 0
         self.position_history = {}
-        db.write_match(match_id, map_name, started_at, opponents)
-        print(f"[MATCH] Started #{match_id} on {map_name} vs {', '.join(opponents)}")
+        db.write_match(match_id, self.bot_id, self.bot_name, map_name,
+                       started_at, opponents)
+        print(f"[{self.bot_name}] Match #{match_id} on {map_name} "
+              f"vs {', '.join(opponents)}")
 
     def record_kill(self, killer: str, victim: str, weapon: str,
                     our_pos: list, enemy_pos: list | None):
@@ -179,6 +171,7 @@ class MatchTracker:
 
         event = {
             "match_id": self.match_id,
+            "bot_id": self.bot_id,
             "timestamp": time.time(),
             "killer": killer,
             "victim": victim,
@@ -189,12 +182,13 @@ class MatchTracker:
         }
         self.kill_events.append(event)
 
-        if killer == BOT_NAME:
+        if killer == self.bot_name:
             self.our_kills += 1
-        elif victim == BOT_NAME:
+        elif victim == self.bot_name:
             self.our_deaths += 1
 
-        print(f"  [KILL] {killer} -> {victim} ({weapon}) dist={distance:.0f}")
+        print(f"  [{self.bot_name}] {killer} -> {victim} ({weapon}) "
+              f"dist={distance:.0f}")
 
     def sample_positions(self, state: GameState):
         """Record distance to each visible enemy. Rolling 60s window."""
@@ -215,7 +209,6 @@ class MatchTracker:
                 self.position_history[name] = []
             buf = self.position_history[name]
             buf.append((now, dist))
-            # Trim to 60s window
             cutoff = now - 60
             while buf and buf[0][0] < cutoff:
                 buf.pop(0)
@@ -226,49 +219,55 @@ class MatchTracker:
             return
 
         db.write_kill_events(self.kill_events)
-        db.finish_match(self.match_id, self.our_kills, self.our_deaths, result)
+        db.finish_match(self.match_id, self.bot_id, self.our_kills,
+                        self.our_deaths, result)
 
-        # Update opponent profiles
         for opp_name in self.opponents:
             profile = profile_store.get(opp_name)
             profile.update_from_match(
                 self.kill_events,
                 self.position_history.get(opp_name, []),
-                BOT_NAME,
+                self.bot_name,
             )
             profile_store.save(profile)
             print(
-                f"  [PROFILE] {opp_name}: {profile.matches_seen} matches, "
+                f"  [{self.bot_name}] Profile: {opp_name}: "
+                f"{profile.matches_seen} matches, "
                 f"aggr={profile.aggression_score:.2f}, "
                 f"WR={profile.win_rate_against:.0%}"
             )
 
         kd = f"{self.our_kills}/{self.our_deaths}"
-        print(f"[MATCH] Ended #{self.match_id} | {result.upper()} | K/D: {kd}")
+        print(f"[{self.bot_name}] Match #{self.match_id} ended | "
+              f"{result.upper()} | K/D: {kd}")
         self.match_id = None
 
 
-# ── WebSocket Listener ───────────────────────────────────────────────────────
+# ── WebSocket Listener ───────────────────────────────────────────────────
 
-async def ws_listener(state: GameState, tracker: MatchTracker,
-                      profile_store: ProfileStore, stop_event: asyncio.Event):
+async def ws_listener(bot: BotInstance, stop_event: asyncio.Event):
+    state = bot.state
+    tracker = bot.tracker
+    profile_store = bot.profile_store
+    cfg = bot.cfg
     backoff = 3
+
     while not stop_event.is_set():
         if not state.in_match:
             await asyncio.sleep(2)
             continue
 
         try:
-            print(f"[WS] Connecting to stream...")
+            print(f"[{cfg.name}] WS connecting...")
             async with websockets.connect(
-                WS_URL,
-                additional_headers={"X-Agent-Key": AGENT_KEY},
+                cfg.ws_url,
+                additional_headers={"X-Agent-Key": cfg.agent_key},
                 ping_interval=15,
                 ping_timeout=10,
                 open_timeout=5,
                 ssl=SSL_CONTEXT,
             ) as ws:
-                print(f"[WS] Connected!")
+                print(f"[{cfg.name}] WS connected!")
                 backoff = 3
                 async for raw_msg in ws:
                     if stop_event.is_set():
@@ -292,47 +291,59 @@ async def ws_listener(state: GameState, tracker: MatchTracker,
                                     data.get("victim", "?"),
                                     data.get("weapon", "?"),
                                     state.position,
-                                    None,  # Enemy pos from kill event if available
+                                    None,
                                 )
                             elif event_type == "match_started":
                                 state.in_match = True
                             elif event_type == "match_ended":
-                                result = "win" if tracker.our_kills > tracker.our_deaths else "loss"
+                                if tracker.our_kills > tracker.our_deaths:
+                                    result = "win"
+                                elif tracker.our_kills < tracker.our_deaths:
+                                    result = "loss"
+                                else:
+                                    result = "draw"
                                 tracker.end_match(result, profile_store)
                                 state.in_match = False
+                                break
                         elif msg_type == "disconnected":
-                            print(f"  [WS] Bot disconnected from match")
+                            print(f"  [{cfg.name}] Disconnected from match")
                             tracker.end_match("incomplete", profile_store)
                             state.in_match = False
+                            break
                         elif msg_type == "pong":
                             pass
                         else:
-                            print(f"  [WS] {msg_type}: {json.dumps(msg)[:200]}")
+                            pass  # Ignore unknown message types
                     except json.JSONDecodeError:
-                        pass
+                        print(f"  [{cfg.name}] Malformed WS message: "
+                              f"{str(raw_msg)[:200]}")
         except websockets.exceptions.ConnectionClosed as e:
-            print(f"[WS] Connection closed: {e}. Reconnecting in {backoff}s...")
+            print(f"[{cfg.name}] WS closed: {e}. Reconnecting in {backoff}s...")
         except Exception as e:
-            print(f"[WS] Error: {e}. Retrying in {backoff}s...")
+            print(f"[{cfg.name}] WS error: {e}. Retrying in {backoff}s...")
 
         if not stop_event.is_set():
             await asyncio.sleep(backoff)
             backoff = min(backoff * 1.5, 15)
 
 
-# ── Action Loop ──────────────────────────────────────────────────────────────
+# ── Action Loop ──────────────────────────────────────────────────────────
 
-async def action_loop(state: GameState, client: httpx.AsyncClient,
-                      tracker: MatchTracker, engine: StrategyEngine,
-                      profile_store: ProfileStore, stop_event: asyncio.Event):
-    print("[BOT] Action loop started")
+async def action_loop(bot: BotInstance, stop_event: asyncio.Event):
+    state = bot.state
+    tracker = bot.tracker
+    engine = bot.engine
+    profile_store = bot.profile_store
+    cfg = bot.cfg
+
+    print(f"[{cfg.name}] Action loop started")
     decision_buffer = []
     last_flush = time.time()
 
     while not stop_event.is_set():
         # Poll observe if WS is stale
         if time.time() - state.last_update > 1.0:
-            data = await observe(client)
+            data = await observe(bot)
             if data:
                 state.update(data)
                 tracker.sample_positions(state)
@@ -340,9 +351,9 @@ async def action_loop(state: GameState, client: httpx.AsyncClient,
         # Not in match: try to ready up
         if not state.in_match:
             await asyncio.sleep(2)
-            result = await set_ready(client)
+            result = await set_ready(bot)
             if "error" not in result and "detail" not in result:
-                print(f"[BOT] Ready! {result}")
+                print(f"[{cfg.name}] Ready! {result}")
             continue
 
         # Get opponent profile for the nearest enemy
@@ -356,12 +367,14 @@ async def action_loop(state: GameState, client: httpx.AsyncClient,
         # Decide and act
         actions = engine.decide(state, profile)
         for action in actions:
-            await send_action(client, action)
+            await send_action(bot, action)
 
         # Buffer decision log entry
         decision_buffer.append({
             "timestamp": time.time(),
             "match_id": tracker.match_id,
+            "bot_id": cfg.bot_id,
+            "bot_name": cfg.name,
             "strategy": engine.current_strategy,
             "target": engine.current_target or "",
             "commentary": engine.last_commentary,
@@ -378,9 +391,11 @@ async def action_loop(state: GameState, client: httpx.AsyncClient,
 
         # Periodic status log
         if random.random() < 0.03:
-            enemy_info = f"target={engine.current_target}" if engine.current_target else "no target"
+            enemy_info = (f"target={engine.current_target}"
+                          if engine.current_target else "no target")
             print(
-                f"  [{engine.current_strategy}] HP:{state.health} AR:{state.armor} "
+                f"  [{cfg.name}/{engine.current_strategy}] "
+                f"HP:{state.health} AR:{state.armor} "
                 f"WPN:{state.weapon} {enemy_info}"
             )
             if profile:
@@ -393,12 +408,15 @@ async def action_loop(state: GameState, client: httpx.AsyncClient,
         db.write_decision_batch(decision_buffer)
 
 
-# ── Idle Monitor ─────────────────────────────────────────────────────────────
+# ── Idle Monitor ─────────────────────────────────────────────────────────
 
-async def idle_monitor(state: GameState, client: httpx.AsyncClient,
-                       tracker: MatchTracker, stop_event: asyncio.Event):
+async def idle_monitor(bot: BotInstance, stop_event: asyncio.Event):
+    state = bot.state
+    tracker = bot.tracker
+    cfg = bot.cfg
+
     while not stop_event.is_set():
-        status = await check_status(client)
+        status = await check_status(bot)
         if status:
             elo = status.get("elo", "?")
             wins = status.get("wins", 0)
@@ -406,7 +424,7 @@ async def idle_monitor(state: GameState, client: httpx.AsyncClient,
             match_info = status.get("active_match")
 
             print(
-                f"[MONITOR] ELO:{elo} W:{wins} L:{losses} "
+                f"[{cfg.name}] ELO:{elo} W:{wins} L:{losses} "
                 f"Match:{match_info is not None}"
             )
 
@@ -423,74 +441,70 @@ async def idle_monitor(state: GameState, client: httpx.AsyncClient,
         await asyncio.sleep(10)
 
 
-# ── Main ─────────────────────────────────────────────────────────────────────
+# ── Main ─────────────────────────────────────────────────────────────────
 
 async def main():
+    configs = load_config()
+
     print("=" * 60)
-    print("  CillPill — Adaptive Learning Bot")
+    print("  CillPill Fleet Commander")
+    print(f"  {len(configs)} bot(s) configured")
     print("  Dashboard: http://localhost:8099")
     print("=" * 60)
+
+    for cfg in configs:
+        print(f"  Bot #{cfg.bot_id}: {cfg.name} (strategy: {cfg.strategy})")
+    print()
 
     # Initialize storage
     db.init_db()
 
-    state = GameState()
-    stop_event = asyncio.Event()
-    tracker = MatchTracker()
-    engine = StrategyEngine()
     profile_store = ProfileStore()
+    stop_event = asyncio.Event()
+
+    # Load profiles for known opponents
+    profiles = profile_store.all_profiles()
+    if profiles:
+        print(f"[FLEET] Loaded {len(profiles)} opponent profiles")
+
+    fleet = FleetCommander(configs, profile_store)
 
     def shutdown(sig, frame):
-        print("\n[BOT] Shutting down...")
-        if tracker.match_id:
-            tracker.end_match("incomplete", profile_store)
+        print("\n[FLEET] Shutting down...")
+        # End any active matches
+        for bot in fleet.bots.values():
+            if bot.tracker.match_id:
+                bot.tracker.end_match("incomplete", profile_store)
         stop_event.set()
 
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
 
-    async with httpx.AsyncClient(timeout=10, verify=False) as client:
-        # Initial status check
-        status = await check_status(client)
-        print(f"[BOT] Status: ELO={status.get('elo', '?')} "
-              f"W={status.get('wins', 0)} L={status.get('losses', 0)}")
+    # Initial status check for each bot
+    for cfg in configs:
+        async with httpx.AsyncClient(timeout=10, verify=False) as client:
+            try:
+                resp = await client.get(cfg.status_url, headers=cfg.headers)
+                if resp.status_code == 200:
+                    status = resp.json()
+                    print(f"[{cfg.name}] Status: ELO={status.get('elo', '?')} "
+                          f"W={status.get('wins', 0)} L={status.get('losses', 0)}")
+            except Exception as e:
+                print(f"[{cfg.name}] Initial status check failed: {e}")
 
-        # Check for active match
-        match_info = status.get("active_match")
-        if match_info:
-            state.in_match = True
-            tracker.start_match(
-                match_info["match_id"],
-                match_info.get("map_name", "unknown"),
-                match_info.get("opponents", []),
-                match_info.get("started_at", ""),
-            )
+    print(f"\n[FLEET] Starting {len(configs)} bot combat loops...\n")
 
-        # Try to ready up
-        ready_result = await set_ready(client)
-        if "error" not in ready_result and "detail" not in ready_result:
-            print(f"[BOT] Ready! {ready_result}")
+    await fleet.run(
+        stop_event,
+        game_state_cls=GameState,
+        match_tracker_cls=MatchTracker,
+        ws_listener_fn=ws_listener,
+        action_loop_fn=action_loop,
+        idle_monitor_fn=idle_monitor,
+    )
 
-        # Load profiles for known opponents
-        profiles = profile_store.all_profiles()
-        if profiles:
-            print(f"[BOT] Loaded {len(profiles)} opponent profiles")
-
-        print(f"[BOT] Starting combat loops...\n")
-
-        tasks = [
-            asyncio.create_task(ws_listener(state, tracker, profile_store, stop_event)),
-            asyncio.create_task(action_loop(state, client, tracker, engine, profile_store, stop_event)),
-            asyncio.create_task(idle_monitor(state, client, tracker, stop_event)),
-        ]
-
-        await stop_event.wait()
-
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-
-    print("[BOT] Goodbye!")
+    db.close_db()
+    print("[FLEET] Goodbye!")
 
 
 if __name__ == "__main__":

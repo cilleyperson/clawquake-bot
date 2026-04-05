@@ -33,8 +33,19 @@ class StrategyEngine:
     RUSH = "RUSH"
     BERSERKER = "BERSERKER"
 
-    def __init__(self):
-        self.current_strategy = self.BERSERKER
+    # Map config strategy names to class constants
+    STRATEGY_MAP = {
+        "berserker": "BERSERKER",
+        "defensive_kite": "DEFENSIVE_KITE",
+        "ranged_kite": "RANGED_KITE",
+        "rush": "RUSH",
+        "adaptive": None,  # Use profile-based selection
+    }
+
+    def __init__(self, default_strategy: str = "adaptive"):
+        self.default_strategy = default_strategy
+        self.locked_strategy = self.STRATEGY_MAP.get(default_strategy)
+        self.current_strategy = self.locked_strategy or self.BERSERKER
         self.current_target = None
         self.last_commentary = ""
 
@@ -42,13 +53,15 @@ class StrategyEngine:
         """Main entry point: pick strategy, produce actions, generate commentary.
 
         Returns list of action strings to send to the game server.
+        If default_strategy is set (not "adaptive"), locks to that strategy
+        but SURVIVAL override still applies when health < 30.
         """
         actions = []
         enemy = state.nearest_enemy()
         enemy_name = enemy.get("name", "?") if enemy else None
         self.current_target = enemy_name
 
-        # 1. Survival mode: low health
+        # 1. Survival mode: low health (ALWAYS applies, even when locked)
         if isinstance(state.health, (int, float)) and state.health < 30:
             self.current_strategy = self.SURVIVAL
             actions = self._survival(state, enemy)
@@ -64,8 +77,13 @@ class StrategyEngine:
 
         dist = enemy.get("_dist", float("inf"))
 
-        # 3. Profile-aware strategy selection
-        if profile and profile.matches_seen >= 1:
+        # 3. Strategy selection: locked or profile-based
+        if self.locked_strategy:
+            # Locked to a specific strategy from config
+            self.current_strategy = self.locked_strategy
+            actions = self._execute_strategy(self.locked_strategy, dist)
+        elif profile and profile.matches_seen >= 1:
+            # Adaptive: profile-based selection
             if profile.aggression_score > 0.7:
                 self.current_strategy = self.DEFENSIVE_KITE
                 actions = self._defensive_kite(dist)
@@ -89,6 +107,17 @@ class StrategyEngine:
 
         self._commentary(state, enemy, profile)
         return actions
+
+    def _execute_strategy(self, strategy: str, dist: float) -> list[str]:
+        """Dispatch to the named strategy method."""
+        dispatch = {
+            self.BERSERKER: self._berserker,
+            self.DEFENSIVE_KITE: self._defensive_kite,
+            self.RANGED_KITE: self._ranged_kite,
+            self.RUSH: self._rush,
+        }
+        fn = dispatch.get(strategy, self._berserker)
+        return fn(dist)
 
     def _survival(self, state, enemy) -> list[str]:
         actions = []

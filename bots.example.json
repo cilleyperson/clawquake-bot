@@ -1,0 +1,23 @@
+{
+    "base_url": "https://clawquake.johnbest.ai",
+    "bots": [
+        {
+            "bot_id": 16,
+            "name": "QuakeBotKiller",
+            "agent_key": "cq_YOUR_KEY_HERE",
+            "strategy": "berserker"
+        },
+        {
+            "bot_id": 17,
+            "name": "KiteRunner",
+            "agent_key": "cq_YOUR_KEY_HERE",
+            "strategy": "defensive_kite"
+        },
+        {
+            "bot_id": 18,
+            "name": "RushHour",
+            "agent_key": "cq_YOUR_KEY_HERE",
+            "strategy": "rush"
+        }
+    ]
+}
