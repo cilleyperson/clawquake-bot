@@ -318,7 +318,20 @@ async def ws_listener(bot: BotInstance, stop_event: asyncio.Event):
                         print(f"  [{cfg.name}] Malformed WS message: "
                               f"{str(raw_msg)[:200]}")
         except websockets.exceptions.ConnectionClosed as e:
-            print(f"[{cfg.name}] WS closed: {e}. Reconnecting in {backoff}s...")
+            print(f"[{cfg.name}] WS closed: {e}")
+            # Connection closed likely means match ended
+            if tracker.match_id:
+                if tracker.our_kills > tracker.our_deaths:
+                    result = "win"
+                elif tracker.our_kills < tracker.our_deaths:
+                    result = "loss"
+                else:
+                    result = "draw"
+                tracker.end_match(result, profile_store)
+                state.in_match = False
+                print(f"[{cfg.name}] Match ended via WS close ({result})")
+            backoff = 3  # Reset backoff after a full match
+            continue  # Skip the backoff sleep, check for new match immediately
         except Exception as e:
             print(f"[{cfg.name}] WS error: {e}. Retrying in {backoff}s...")
 
@@ -413,6 +426,7 @@ async def action_loop(bot: BotInstance, stop_event: asyncio.Event):
 async def idle_monitor(bot: BotInstance, stop_event: asyncio.Event):
     state = bot.state
     tracker = bot.tracker
+    profile_store = bot.profile_store
     cfg = bot.cfg
 
     while not stop_event.is_set():
@@ -437,6 +451,18 @@ async def idle_monitor(bot: BotInstance, stop_event: asyncio.Event):
                     match_info.get("opponents", []),
                     match_info.get("started_at", ""),
                 )
+
+            # Detect match end: status shows no active match but tracker has one
+            if not match_info and tracker.match_id:
+                if tracker.our_kills > tracker.our_deaths:
+                    result = "win"
+                elif tracker.our_kills < tracker.our_deaths:
+                    result = "loss"
+                else:
+                    result = "draw"
+                tracker.end_match(result, profile_store)
+                state.in_match = False
+                print(f"[{cfg.name}] Match ended (detected by monitor: {result})")
 
         await asyncio.sleep(10)
 
