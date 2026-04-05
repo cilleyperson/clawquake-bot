@@ -428,23 +428,54 @@ async def main():
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
 
-    # Set server-side strategy to 'claude' so our agent commands take effect.
-    # Without this, server-side AI (berserker, adaptive_learner, etc.) controls
-    # the bot and ignores our action commands.
-    for cfg in configs:
-        async with httpx.AsyncClient(timeout=10, verify=False) as client:
+    # Upload custom strategies to server and assign to bots.
+    # Strategies run server-side as Python code (on_spawn + tick functions).
+    strategy_map = {
+        "berserker": ("pillbot_berserker", "strategies/pillbot_berserker.py"),
+        "defensive_kite": ("pillbot_defensive_kite", "strategies/pillbot_kiter.py"),
+        "ranged_kite": ("pillbot_defensive_kite", "strategies/pillbot_kiter.py"),
+        "rush": ("pillbot_rush", "strategies/pillbot_rusher.py"),
+        "adaptive": ("pillbot_berserker", "strategies/pillbot_berserker.py"),
+    }
+    uploaded = set()
+    async with httpx.AsyncClient(timeout=10, verify=False) as client:
+        for cfg in configs:
+            strat_name, strat_file = strategy_map.get(
+                cfg.strategy, ("pillbot_berserker", "strategies/pillbot_berserker.py")
+            )
+
+            # Upload strategy if not already uploaded this session
+            if strat_name not in uploaded:
+                try:
+                    from pathlib import Path
+                    source = Path(strat_file).read_text()
+                    resp = await client.put(
+                        f"{cfg.base_url}/api/strategies/custom/{strat_name}",
+                        json={"source": source},
+                        headers=cfg.headers,
+                    )
+                    if resp.status_code in (200, 201):
+                        print(f"[FLEET] Uploaded strategy: custom:{strat_name}")
+                        uploaded.add(strat_name)
+                    else:
+                        print(f"[FLEET] Strategy upload failed: {resp.text[:200]}")
+                except Exception as e:
+                    print(f"[FLEET] Strategy upload error: {e}")
+
+            # Assign strategy to bot
             try:
-                # Set strategy to 'claude' (agent-controlled)
-                base_url = cfg.base_url
                 resp = await client.patch(
-                    f"{base_url}/api/bots/{cfg.bot_id}",
-                    json={"strategy": "claude"},
+                    f"{cfg.base_url}/api/bots/{cfg.bot_id}",
+                    json={"strategy": f"custom:{strat_name}"},
                     headers=cfg.headers,
                 )
                 if resp.status_code == 200:
-                    print(f"[{cfg.name}] Server strategy set to 'claude' (agent-controlled)")
+                    print(f"[{cfg.name}] Server strategy: custom:{strat_name}")
+            except Exception as e:
+                print(f"[{cfg.name}] Strategy assign failed: {e}")
 
-                # Check current status
+            # Check current status
+            try:
                 resp = await client.get(cfg.status_url, headers=cfg.headers)
                 if resp.status_code == 200:
                     status = resp.json()
@@ -452,7 +483,7 @@ async def main():
                           f"W={status.get('wins', 0)} L={status.get('losses', 0)} "
                           f"K={status.get('kills', 0)} D={status.get('deaths', 0)}")
             except Exception as e:
-                print(f"[{cfg.name}] Init failed: {e}")
+                print(f"[{cfg.name}] Status check failed: {e}")
 
     print(f"\n[FLEET] Starting {len(configs)} bot combat loops...\n")
 
