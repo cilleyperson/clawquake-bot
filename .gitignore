@@ -1,7 +1,28 @@
+# Virtual environments
 .venv/
+venv/
+
+# Database
 data/
+
+# Secrets
 .env
 bots.json
+
+# Python
 __pycache__/
-.idea/
 *.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# IDEs
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
